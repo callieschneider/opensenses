@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: file:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>OpenSenses</title>
+<link rel="stylesheet" href="palette.css">
+</head>
+<body>
+<div class="panel" id="panel">
+  <div class="bar">
+    <span class="mark" id="mark" title="Drag to move">OS</span>
+    <input id="q" autocomplete="off" spellcheck="false" placeholder="Search apps, files, /clip, /meetings, /dictations, /sh">
+    <div id="qm" class="qmirror" hidden><span id="qmText"></span><span class="mcaret" id="mcaret"></span></div>
+    <button type="button" class="close-btn" id="closeBtn" title="Close (Esc)" aria-label="Close">×</button>
+  </div>
+  <ul id="list" class="list"></ul>
+  <img id="shot" class="shot" alt="">
+  <div id="chatThread" class="chat-thread" hidden></div>
+  <div id="answer" class="answer" hidden></div>
+  <div class="foot" id="foot">↓ clipboard, screenshots, recents &nbsp;·&nbsp; /cmds slash help &nbsp;·&nbsp; esc close</div>
+</div>
+<script src="palette-markdown.js"></script>
+<script src="palette.js"></script>
+</body>
+</html>

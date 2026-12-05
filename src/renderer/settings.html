@@ -1,0 +1,194 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>OpenSenses Settings</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark"></div>
+      <div>
+        <div class="brand-name">OpenSenses</div>
+        <div class="brand-sub">Local Mac Senses &amp; MCP</div>
+      </div>
+    </div>
+    <nav class="nav" id="nav">
+      <button type="button" data-tab="setup" class="active">Setup &amp; Permissions</button>
+      <button type="button" data-tab="general">Hotkeys &amp; Dictation</button>
+      <button type="button" data-tab="ear">Shared Ear &amp; Wake Word</button>
+      <button type="button" data-tab="dictionary">Custom Dictionary</button>
+      <button type="button" data-tab="mcp">MCP Server</button>
+      <button type="button" data-tab="ai">Optional AI (BYOK)</button>
+    </nav>
+    <div class="sidebar-foot">
+      <button type="button" class="link-btn" id="openMeetingsBtn">Meetings Folder ↗</button>
+      <button type="button" class="link-btn" id="openDataBtn">Data Folder ↗</button>
+    </div>
+  </aside>
+
+  <main class="content">
+    <section class="tab-panel" data-panel="setup">
+      <h1>Setup &amp; Permissions</h1>
+      <p class="lead">Every local sense runs on-device with zero accounts and zero API keys. Download the speech model once and grant permissions only for the senses you use.</p>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>On-Device Speech Model</h2>
+            <p class="muted">NVIDIA Parakeet TDT 0.6B v2 (int8, CC-BY-4.0) · ~460 MB download, SHA256 verified.</p>
+          </div>
+          <span class="badge" id="modelBadge">Checking…</span>
+        </div>
+        <div class="progress-wrap" id="modelProgressWrap" hidden>
+          <div class="progress-bar"><div class="progress-fill" id="modelProgressFill"></div></div>
+          <div class="progress-meta" id="modelProgressMeta"></div>
+        </div>
+        <div class="err-line" id="modelError" hidden></div>
+        <div class="row-actions">
+          <button type="button" class="btn primary" id="downloadModelBtn">Download Parakeet Model</button>
+          <button type="button" class="btn" id="cancelModelBtn" hidden>Cancel</button>
+          <button type="button" class="btn" id="openModelsDirBtn">Show Folder</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>macOS Permissions</h2>
+            <p class="muted">Granted lazily per feature. macOS remembers these across signed releases.</p>
+          </div>
+          <button type="button" class="btn" id="refreshPermsBtn">Refresh</button>
+        </div>
+        <div class="perm-list" id="permList"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="general" hidden>
+      <h1>Hotkeys &amp; Dictation</h1>
+      <div class="card">
+        <h2>Global Shortcuts</h2>
+        <div class="field-grid">
+          <label>Dictate (hold or double-tap)<input type="text" id="hkDictate" placeholder="Fn"></label>
+          <label>Command Palette<input type="text" id="hkPalette" placeholder="Command+Space"></label>
+          <label>Snip Screen<input type="text" id="hkSnip" placeholder="Command+Shift+2"></label>
+        </div>
+        <div class="muted small" id="hotkeyStatusLine"></div>
+      </div>
+
+      <div class="card">
+        <h2>Dictation &amp; Interface</h2>
+        <label class="toggle"><input type="checkbox" id="optDictEnabled"><span>Enable voice dictation</span></label>
+        <label class="toggle"><input type="checkbox" id="optDictCleanup"><span>Fast offline cleanup (fillers, stutters, spoken punctuation, always-aliases)</span></label>
+        <label class="toggle"><input type="checkbox" id="optHandsFree"><span>Double-tap Fn to latch hands-free recording</span></label>
+        <label class="toggle"><input type="checkbox" id="optHud"><span>Show top-center dictation status pill</span></label>
+        <label class="toggle"><input type="checkbox" id="optDock"><span>Show OpenSenses in the macOS Dock</span></label>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="ear" hidden>
+      <h1>Shared Ear &amp; Custom Wake Word</h1>
+      <p class="lead">Shared Ear keeps one local Silero VAD + Parakeet ambient stream open and broadcasts utterances over a local Unix socket so multiple tools never compete for the microphone. Off by default so the macOS orange mic dot stays off unless opted in.</p>
+
+      <div class="card">
+        <label class="toggle"><input type="checkbox" id="optEarEnabled"><span>Enable Shared Ear (always-on local ambient listening)</span></label>
+        <label class="toggle"><input type="checkbox" id="optWakeEnabled"><span>Enable Custom Wake Word (opens Command Palette when heard)</span></label>
+        <div class="field-stack">
+          <label>Wake phrase (any phrase, comma-separated for alternatives, zero training needed)
+            <input type="text" id="wakePhrase" placeholder="hey computer, ok senses">
+          </label>
+          <div class="muted small">Matched phonetically against live Shared Ear transcripts. Trailing words after the wake phrase carry straight into the palette.</div>
+        </div>
+        <div class="code-box small" id="earSocketBox"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="dictionary" hidden>
+      <h1>Custom Dictation Dictionary</h1>
+      <p class="lead">Teach OpenSenses exact spellings for names, projects, and jargon. Terms set to <strong>Always</strong> apply offline in ~1 ms with zero AI; terms set to <strong>Context</strong> disambiguate via your optional AI model.</p>
+
+      <div class="card">
+        <div class="dict-form">
+          <input type="text" id="dictCanonical" placeholder="Exact spelling (e.g. Kubernetes)">
+          <input type="text" id="dictAliases" placeholder="Heard aliases, comma-separated (e.g. cooper netties)">
+          <select id="dictMode">
+            <option value="always">Always (Offline)</option>
+            <option value="context">Context (Optional AI)</option>
+          </select>
+          <button type="button" class="btn primary" id="dictAddBtn">Add Term</button>
+        </div>
+        <div class="dict-list" id="dictList"></div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="mcp" hidden>
+      <h1>Background MCP Server</h1>
+      <p class="lead">Expose your Mac's local senses to Claude Desktop, Cursor, OpenCode, or Claude Code over a single shared daemon without duplicating speech-model RAM.</p>
+
+      <div class="card">
+        <label class="toggle"><input type="checkbox" id="optMcpEnabled"><span>Run token-gated local Unix socket MCP bridge (0600 permissions)</span></label>
+        <div class="muted small" id="mcpSocketMeta"></div>
+        <pre class="code-box" id="mcpConfigCode"></pre>
+        <div class="row-actions">
+          <button type="button" class="btn primary" id="copyMcpBtn">Copy MCP Config JSON</button>
+          <span class="muted small" id="copyMcpStatus"></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="ai" hidden>
+      <h1>Optional AI (Bring Your Own Key)</h1>
+      <p class="lead">OpenSenses works 100% offline with AI set to None. Configure OpenRouter or a local Ollama / LM Studio endpoint only if you want inline Command Palette Q&amp;A, Snip-and-Ask, Look-at-Screens, or context-aware dictionary cleanup.</p>
+
+      <div class="card">
+        <div class="field-stack">
+          <label>Provider
+            <select id="aiProvider">
+              <option value="none">None (100% Offline)</option>
+              <option value="openrouter">OpenRouter (BYOK)</option>
+              <option value="local">Local OpenAI-Compatible (Ollama / LM Studio)</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="openrouterFields" class="field-stack" hidden>
+          <label>OpenRouter API Key <span class="badge" id="keyBadge">Not set</span>
+            <div class="inline-row">
+              <input type="password" id="openrouterKey" placeholder="sk-or-v1-… (stored in macOS Keychain)">
+              <button type="button" class="btn primary" id="saveKeyBtn">Save Key</button>
+              <button type="button" class="btn" id="clearKeyBtn">Clear</button>
+            </div>
+          </label>
+          <label>Model ID
+            <input type="text" id="openrouterModel" placeholder="google/gemini-2.5-flash">
+          </label>
+        </div>
+
+        <div id="localAiFields" class="field-stack" hidden>
+          <label>Base URL
+            <input type="text" id="localBaseUrl" placeholder="http://127.0.0.1:11434/v1">
+          </label>
+          <label>Model ID
+            <input type="text" id="localModel" placeholder="llama3.2">
+          </label>
+        </div>
+
+        <label class="toggle" id="aiCleanupRow" hidden>
+          <input type="checkbox" id="optAiCleanup">
+          <span>Use AI for context-dependent dictionary terms and ambiguous spoken punctuation</span>
+        </label>
+
+        <div class="row-actions" id="aiTestRow" hidden>
+          <button type="button" class="btn" id="testAiBtn">Test Connection</button>
+          <span class="muted small" id="aiTestResult"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="settings.js"></script>
+</body>
+</html>

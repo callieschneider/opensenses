@@ -1,0 +1,299 @@
+// Renderer controller for the local OpenSenses Settings & First-Run Onboarding window.
+const api = window.opensensesSettings;
+
+const PERM_SPECS = [
+  { key: "mic", req: "mic", name: "Microphone", desc: "Required for offline dictation, Shared Ear, and meeting recording." },
+  { key: "input", req: "input", name: "Input Monitoring", desc: "Required for the global Fn push-to-talk hotkey." },
+  { key: "accessibility", req: "accessibility", name: "Accessibility", desc: "Required to auto-paste dictated text into the active app." },
+  { key: "screen", req: "screen", name: "Screen Recording", desc: "Optional. Needed only for Snip, Look at Screens, and capture_screen MCP tool." },
+  { key: "systemAudio", req: "system-audio", name: "System Audio Recording", desc: "Optional. Needed only to capture remote voices during 2-channel meetings." },
+];
+
+let state = null;
+let dictTerms = [];
+
+function selectTab(tab) {
+  const valid = ["setup", "general", "ear", "dictionary", "mcp", "ai"].includes(tab) ? tab : "setup";
+  document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === valid));
+  document.querySelectorAll(".tab-panel").forEach((p) => (p.hidden = p.dataset.panel !== valid));
+}
+
+function fmtBytes(n) {
+  if (!n) return "0 MB";
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderModel(m) {
+  if (!m) return;
+  const badge = document.getElementById("modelBadge");
+  const wrap = document.getElementById("modelProgressWrap");
+  const fill = document.getElementById("modelProgressFill");
+  const meta = document.getElementById("modelProgressMeta");
+  const errEl = document.getElementById("modelError");
+  const dlBtn = document.getElementById("downloadModelBtn");
+  const cancelBtn = document.getElementById("cancelModelBtn");
+
+  errEl.hidden = !m.error;
+  errEl.textContent = m.error || "";
+
+  if (m.installed || m.phase === "ready") {
+    badge.textContent = "Ready";
+    badge.className = "badge ok";
+    wrap.hidden = true;
+    dlBtn.hidden = true;
+    cancelBtn.hidden = true;
+  } else if (["downloading", "verifying", "extracting"].includes(m.phase)) {
+    badge.textContent = m.phase === "verifying" ? "Verifying SHA256…" : m.phase === "extracting" ? "Extracting…" : `${m.percent}%`;
+    badge.className = "badge warn";
+    wrap.hidden = false;
+    fill.style.width = `${m.percent}%`;
+    meta.textContent =
+      m.phase === "downloading"
+        ? `${fmtBytes(m.downloadedBytes)} / ${fmtBytes(m.totalBytes)} (${m.percent}%)`
+        : m.phase === "verifying"
+          ? "Verifying SHA256 integrity checksum…"
+          : "Extracting ONNX model files…";
+    dlBtn.hidden = true;
+    cancelBtn.hidden = m.phase !== "downloading";
+  } else {
+    badge.textContent = "Not downloaded";
+    badge.className = "badge warn";
+    wrap.hidden = true;
+    dlBtn.hidden = false;
+    cancelBtn.hidden = true;
+  }
+}
+
+function renderPermissions(perms) {
+  const list = document.getElementById("permList");
+  list.textContent = "";
+  for (const spec of PERM_SPECS) {
+    const val = perms?.[spec.key];
+    const granted = val === true || val === "granted";
+    const row = document.createElement("div");
+    row.className = "perm-row";
+    const info = document.createElement("div");
+    info.className = "perm-info";
+    const name = document.createElement("span");
+    name.className = "perm-name";
+    name.textContent = spec.name;
+    const desc = document.createElement("span");
+    desc.className = "perm-desc";
+    desc.textContent = spec.desc;
+    info.append(name, desc);
+
+    const right = document.createElement("div");
+    right.className = "perm-right";
+    const badge = document.createElement("span");
+    badge.className = "badge " + (granted ? "ok" : "warn");
+    badge.textContent = granted ? "Granted" : val === "not-asked" ? "Not asked" : "Required";
+    right.append(badge);
+    if (!granted) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn";
+      btn.textContent = "Grant";
+      btn.addEventListener("click", async () => {
+        const next = await api.requestPermission(spec.req);
+        renderPermissions(next);
+      });
+      right.append(btn);
+    }
+    row.append(info, right);
+    list.append(row);
+  }
+}
+
+function renderDictionary() {
+  const box = document.getElementById("dictList");
+  box.textContent = "";
+  if (!dictTerms.length) {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = "No custom terms yet. Add names, projects, or jargon above.";
+    box.append(p);
+    return;
+  }
+  for (const t of dictTerms) {
+    const row = document.createElement("div");
+    row.className = "dict-row";
+    const left = document.createElement("div");
+    const canon = document.createElement("div");
+    canon.className = "dict-canon";
+    canon.textContent = t.canonical + (t.muted ? " (muted)" : "");
+    const alias = document.createElement("div");
+    alias.className = "dict-alias";
+    alias.textContent = `${t.mode === "always" ? "Always (offline)" : "Context (AI)"} · ${(t.aliases || []).join(", ") || "no aliases"}`;
+    left.append(canon, alias);
+
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+    const muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.className = "btn";
+    muteBtn.textContent = t.muted ? "Unmute" : "Mute";
+    muteBtn.addEventListener("click", async () => {
+      await api.dictUpsert({ ...t, muted: !t.muted });
+      dictTerms = await api.dictList();
+      renderDictionary();
+    });
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn danger";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", async () => {
+      await api.dictRemove(t.id);
+      dictTerms = await api.dictList();
+      renderDictionary();
+    });
+    actions.append(muteBtn, delBtn);
+    row.append(left, actions);
+    box.append(row);
+  }
+}
+
+function syncAiVisibility(provider) {
+  document.getElementById("openrouterFields").hidden = provider !== "openrouter";
+  document.getElementById("localAiFields").hidden = provider !== "local";
+  document.getElementById("aiCleanupRow").hidden = provider === "none";
+  document.getElementById("aiTestRow").hidden = provider === "none";
+}
+
+function hydrate(st) {
+  state = st;
+  const s = st.settings;
+  renderModel(st.model);
+  renderPermissions(st.permissions);
+
+  document.getElementById("hkDictate").value = s.hotkeys.dictate || "";
+  document.getElementById("hkPalette").value = s.hotkeys.palette || "";
+  document.getElementById("hkSnip").value = s.hotkeys.snip || "";
+  const conflicts = Object.entries(st.conflicts || {});
+  document.getElementById("hotkeyStatusLine").textContent = conflicts.length
+    ? "Conflicts: " + conflicts.map(([k, v]) => `${k} (${v})`).join(", ")
+    : "No shortcut conflicts detected.";
+
+  document.getElementById("optDictEnabled").checked = Boolean(s.dictation.enabled);
+  document.getElementById("optDictCleanup").checked = s.dictation.cleanup !== false;
+  document.getElementById("optHandsFree").checked = s.dictation.handsFree !== false;
+  document.getElementById("optHud").checked = s.dictation.hud !== false;
+  document.getElementById("optDock").checked = Boolean(s.ui.showDockIcon);
+
+  document.getElementById("optEarEnabled").checked = Boolean(s.ear.enabled);
+  document.getElementById("optWakeEnabled").checked = Boolean(s.wake.enabled);
+  document.getElementById("wakePhrase").value = s.wake.phrase || "hey computer";
+  document.getElementById("earSocketBox").textContent = `Shared Ear socket: ${st.mcp.earSocketPath}\nTest stream: nc -U "${st.mcp.earSocketPath}"`;
+
+  document.getElementById("optMcpEnabled").checked = Boolean(s.mcp.enabled);
+  document.getElementById("mcpSocketMeta").textContent = `Bridge socket: ${st.mcp.socketPath} (auth token in ${st.mcp.tokenPath}, mode 0600)`;
+  document.getElementById("mcpConfigCode").textContent = JSON.stringify(st.mcp.configObject, null, 2);
+
+  document.getElementById("aiProvider").value = s.ai.provider || "none";
+  document.getElementById("openrouterModel").value = s.ai.openrouterModel || "google/gemini-2.5-flash";
+  document.getElementById("localBaseUrl").value = s.ai.localBaseUrl || "http://127.0.0.1:11434/v1";
+  document.getElementById("localModel").value = s.ai.localModel || "llama3.2";
+  document.getElementById("optAiCleanup").checked = s.ai.cleanupWithAi !== false;
+  const kb = document.getElementById("keyBadge");
+  kb.textContent = st.hasOpenrouterKey ? "Saved in Keychain" : "Not set";
+  kb.className = "badge " + (st.hasOpenrouterKey ? "ok" : "");
+  syncAiVisibility(s.ai.provider || "none");
+}
+
+async function savePatch(patch) {
+  await api.update(patch);
+  hydrate(await api.getState());
+}
+
+document.querySelectorAll("#nav button").forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.tab)));
+document.getElementById("openMeetingsBtn").addEventListener("click", () => api.openFolder("meetings"));
+document.getElementById("openDataBtn").addEventListener("click", () => api.openFolder("data"));
+document.getElementById("openModelsDirBtn").addEventListener("click", () => api.openFolder("models"));
+document.getElementById("refreshPermsBtn").addEventListener("click", async () => renderPermissions(await api.refreshPermissions()));
+document.getElementById("downloadModelBtn").addEventListener("click", () => void api.downloadModel().catch(() => null));
+document.getElementById("cancelModelBtn").addEventListener("click", () => void api.cancelModelDownload());
+
+["hkDictate", "hkPalette", "hkSnip"].forEach((id) => {
+  document.getElementById(id).addEventListener("change", () =>
+    savePatch({
+      hotkeys: {
+        dictate: document.getElementById("hkDictate").value,
+        palette: document.getElementById("hkPalette").value,
+        snip: document.getElementById("hkSnip").value,
+      },
+    }),
+  );
+});
+
+document.getElementById("optDictEnabled").addEventListener("change", (e) => savePatch({ dictation: { enabled: e.target.checked } }));
+document.getElementById("optDictCleanup").addEventListener("change", (e) => savePatch({ dictation: { cleanup: e.target.checked } }));
+document.getElementById("optHandsFree").addEventListener("change", (e) => savePatch({ dictation: { handsFree: e.target.checked } }));
+document.getElementById("optHud").addEventListener("change", (e) => savePatch({ dictation: { hud: e.target.checked } }));
+document.getElementById("optDock").addEventListener("change", (e) => savePatch({ ui: { showDockIcon: e.target.checked } }));
+
+document.getElementById("optEarEnabled").addEventListener("change", (e) =>
+  savePatch({ ear: { enabled: e.target.checked }, ...(!e.target.checked ? { wake: { enabled: false } } : {}) }),
+);
+document.getElementById("optWakeEnabled").addEventListener("change", (e) =>
+  savePatch({ wake: { enabled: e.target.checked }, ...(e.target.checked ? { ear: { enabled: true } } : {}) }),
+);
+document.getElementById("wakePhrase").addEventListener("change", (e) => savePatch({ wake: { phrase: e.target.value } }));
+document.getElementById("optMcpEnabled").addEventListener("change", (e) => savePatch({ mcp: { enabled: e.target.checked } }));
+
+document.getElementById("copyMcpBtn").addEventListener("click", async () => {
+  const txt = document.getElementById("mcpConfigCode").textContent;
+  await api.copyText(txt);
+  const el = document.getElementById("copyMcpStatus");
+  el.textContent = "Copied to clipboard";
+  setTimeout(() => (el.textContent = ""), 2000);
+});
+
+document.getElementById("dictAddBtn").addEventListener("click", async () => {
+  const canonical = document.getElementById("dictCanonical").value.trim();
+  if (!canonical) return;
+  const aliases = document.getElementById("dictAliases").value.split(",").map((s) => s.trim()).filter(Boolean);
+  const mode = document.getElementById("dictMode").value;
+  await api.dictUpsert({ canonical, aliases, mode });
+  document.getElementById("dictCanonical").value = "";
+  document.getElementById("dictAliases").value = "";
+  dictTerms = await api.dictList();
+  renderDictionary();
+});
+
+document.getElementById("aiProvider").addEventListener("change", (e) => savePatch({ ai: { provider: e.target.value } }));
+document.getElementById("openrouterModel").addEventListener("change", (e) => savePatch({ ai: { openrouterModel: e.target.value } }));
+document.getElementById("localBaseUrl").addEventListener("change", (e) => savePatch({ ai: { localBaseUrl: e.target.value } }));
+document.getElementById("localModel").addEventListener("change", (e) => savePatch({ ai: { localModel: e.target.value } }));
+document.getElementById("optAiCleanup").addEventListener("change", (e) => savePatch({ ai: { cleanupWithAi: e.target.checked } }));
+
+document.getElementById("saveKeyBtn").addEventListener("click", async () => {
+  const val = document.getElementById("openrouterKey").value.trim();
+  if (!val) return;
+  await api.setSecret("openrouterApiKey", val);
+  document.getElementById("openrouterKey").value = "";
+  hydrate(await api.getState());
+});
+document.getElementById("clearKeyBtn").addEventListener("click", async () => {
+  await api.setSecret("openrouterApiKey", "");
+  hydrate(await api.getState());
+});
+document.getElementById("testAiBtn").addEventListener("click", async () => {
+  const el = document.getElementById("aiTestResult");
+  el.textContent = "Testing…";
+  const res = await api.testAi();
+  el.textContent = res.ok ? `Connected (${res.model})` : `Failed: ${res.error}`;
+});
+
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => e.preventDefault());
+
+api.on("settings:model-progress", (m) => renderModel(m));
+api.on("settings:tab", (tab) => selectTab(tab));
+
+(async () => {
+  const initialTab = new URLSearchParams(location.search).get("tab") || "setup";
+  selectTab(initialTab);
+  const [st, terms] = await Promise.all([api.getState(), api.dictList()]);
+  dictTerms = terms;
+  hydrate(st);
+  renderDictionary();
+})();

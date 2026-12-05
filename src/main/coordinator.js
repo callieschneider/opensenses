@@ -1,0 +1,747 @@
+// Main-process coordinator tying together settings, secrets, Parakeet model downloads,
+// the background senses utilityProcess, Command Palette, HUD, tray, Settings UI, and MCP bridge.
+const { app, clipboard, globalShortcut, nativeImage, shell, utilityProcess } = require("electron");
+const { execFile } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const config = require("./config");
+const { SecretStore } = require("./secrets");
+const { ModelManager } = require("./model-manager");
+const { readPermissions, requestPermission } = require("./permissions");
+const { wantsScreens, snipRegion, captureScreens } = require("./screen-capture");
+const aiClient = require("./ai-client");
+const { SensesTray } = require("./tray");
+const { HudWindow } = require("./hud-window");
+const { PaletteController } = require("./palette-window");
+const { SettingsWindow } = require("./settings-window");
+const { BridgeServer } = require("./bridge-server");
+const engine = require("../palette/engine");
+const { ClipboardHistory } = require("../palette/clipboard");
+const { searchFiles } = require("../palette/filesearch");
+const { LocalDictionary } = require("../daemon/dictionary");
+const { loadRecentDictations, searchDictations } = require("../daemon/history");
+const { listMeetings, readMeeting, searchMeetings } = require("../daemon/meeting");
+const native = require("../daemon/native");
+
+class Coordinator {
+  constructor() {
+    this.userDataDir = "";
+    this.dataDir = "";
+    this.modelsDir = "";
+    this.settingsFile = "";
+    this.settings = config.DEFAULTS;
+    this.secrets = null;
+    this.models = null;
+    this.dictionary = null;
+    this.clipHistory = null;
+    this.tray = null;
+    this.hud = new HudWindow();
+    this.palette = null;
+    this.settingsWin = null;
+    this.bridge = null;
+    this.child = null;
+    this.quitting = false;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.status = { hotkeys: {}, conflicts: {}, daemon: null, dictation: { state: "idle", queued: 0 }, meeting: { state: "idle" }, ear: { state: "off" }, log: [] };
+  }
+
+  log(line) {
+    const entry = `${new Date().toISOString()} ${line}`;
+    this.status.log.push(entry);
+    if (this.status.log.length > 200) this.status.log.shift();
+    try {
+      fs.appendFileSync(path.join(this.dataDir, "opensenses.log"), entry + "\n");
+    } catch {}
+  }
+
+  getApiKey() {
+    return this.secrets ? this.secrets.get("openrouterApiKey") : "";
+  }
+
+  isAiConfigured() {
+    return aiClient.isConfigured(this.settings.ai, this.getApiKey());
+  }
+
+  getMcpConfig() {
+    const shimPath = path
+      .resolve(__dirname, "../../bin/opensenses-mcp.js")
+      .replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
+    // Using the app's own Electron binary with ELECTRON_RUN_AS_NODE=1 works in GUI MCP
+    // clients (Claude Desktop, Cursor, OpenCode) with minimal PATH and zero Node install.
+    const configObject = {
+      mcpServers: {
+        opensenses: {
+          command: process.execPath,
+          args: [shimPath],
+          env: { ELECTRON_RUN_AS_NODE: "1" },
+        },
+      },
+    };
+    return {
+      socketPath: path.join(this.userDataDir, "bridge.sock"),
+      tokenPath: path.join(this.userDataDir, "bridge.token"),
+      earSocketPath: path.join(this.userDataDir, "ear.sock"),
+      shimPath,
+      configObject,
+    };
+  }
+
+  start() {
+    const { safeStorage } = require("electron");
+    this.userDataDir = app.getPath("userData");
+    this.dataDir = path.join(this.userDataDir, "data");
+    this.modelsDir = path.join(this.userDataDir, "models");
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    fs.mkdirSync(this.modelsDir, { recursive: true });
+
+    const loaded = config.load(this.userDataDir);
+    this.settings = loaded.settings;
+    this.settingsFile = loaded.file;
+
+    this.secrets = new SecretStore(this.userDataDir, safeStorage);
+    this.secrets.ensureBridgeToken();
+
+    this.models = new ModelManager(this.modelsDir);
+    this.models.on("progress", (st) => this.settingsWin?.notify("settings:model-progress", st));
+    this.models.on("ready", () => {
+      this.tray?.updateMeta({ modelReady: true });
+      this.child?.postMessage({ type: "model-ready", modelsDir: this.modelsDir });
+      this.hud.show("", "Speech model ready · hold Fn to dictate", 3500);
+    });
+
+    engine.extras.setRecentsFile(path.join(this.dataDir, "recents.json"));
+    this.dictionary = new LocalDictionary(path.join(this.dataDir, "dictionary.json"));
+    this.clipHistory = new ClipboardHistory(this.dataDir, clipboard, nativeImage);
+    this.clipHistory.start();
+
+    this._initWindows();
+    this._initTray();
+    this._registerHotkeys();
+    this._startDaemon();
+    this._applyDockPolicy();
+    if (this.settings.mcp.enabled) void this._startBridge();
+
+    this.palette.ensure();
+
+    // Show onboarding/settings automatically on first launch if the Parakeet model is missing.
+    if (!this.models.isInstalled() && !this.settings.ui.onboardingDismissed) {
+      setTimeout(() => this.settingsWin.open("setup"), 350);
+    }
+  }
+
+  _applyDockPolicy() {
+    if (process.platform !== "darwin") return;
+    if (this.settings.ui.showDockIcon) {
+      app.setActivationPolicy?.("regular");
+      void app.dock?.show();
+    } else {
+      app.setActivationPolicy?.("accessory");
+      app.dock?.hide();
+    }
+  }
+
+  _initWindows() {
+    const meetingsRoot = path.join(this.dataDir, "meetings");
+    this.palette = new PaletteController({
+      isAiConfigured: () => this.isAiConfigured(),
+      search: (q, withFiles) =>
+        engine.search(q, {
+          withFiles,
+          clipboardHistory: this.clipHistory,
+          searchMeetings: (mq, lim) => searchMeetings(meetingsRoot, mq, lim),
+          searchDictations: (dq, lim) => searchDictations(this.dataDir, dq, lim),
+          aiConfigured: this.isAiConfigured(),
+          aiLabel: this.settings.ai.provider === "local" ? "Local AI" : "AI",
+        }),
+      runItem: (item, extra) => this._runPaletteItem(item, extra),
+      copyText: (text) => {
+        if (typeof text === "string" && text) clipboard.writeText(text);
+        return true;
+      },
+      openExternal: (url) => {
+        if (typeof url === "string" && /^https?:\/\//i.test(url)) void shell.openExternal(url);
+      },
+      openSettings: (tab) => this.settingsWin.open(tab),
+    });
+    this.palette.bindIpc();
+
+    this.settingsWin = new SettingsWindow({
+      getState: async () => this._fullState(),
+      updateSettings: (patch) => this.updateSettings(patch),
+      requestPermission: (kind) => this._requestPermission(kind),
+      refreshPermissions: () => readPermissions(),
+      downloadModel: () => this.models.download().then(() => this.models.status()),
+      cancelModelDownload: () => {
+        this.models.cancel();
+        return this.models.status();
+      },
+      dictList: () => this.dictionary.list(),
+      dictUpsert: (entry) => this.dictionary.upsert(entry),
+      dictRemove: (id) => this.dictionary.remove(id),
+      setSecret: (key, value) => {
+        this.secrets.set(key, value);
+        return { hasOpenrouterKey: this.secrets.has("openrouterApiKey") };
+      },
+      testAi: () => aiClient.testConnection({ aiConfig: this.settings.ai, apiKey: this.getApiKey() }),
+      getMcpConfig: () => this.getMcpConfig(),
+      copyText: (text) => {
+        clipboard.writeText(String(text || ""));
+        return true;
+      },
+      openFolder: (which) => {
+        const target = which === "meetings" ? path.join(this.dataDir, "meetings") : which === "models" ? this.modelsDir : this.dataDir;
+        fs.mkdirSync(target, { recursive: true });
+        return shell.openPath(target);
+      },
+    });
+    this.settingsWin.bindIpc();
+  }
+
+  _initTray() {
+    this.tray = new SensesTray({
+      dictate: () => this.child?.postMessage({ type: "dictate", action: "toggle" }),
+      palette: () => this.palette.toggle(),
+      snip: () => void this.snip(),
+      meetingStart: () => void this._request({ type: "meeting", action: "start" }).catch(() => null),
+      meetingStop: () => void this._request({ type: "meeting", action: "stop" }).catch(() => null),
+      toggleEar: (on) => this.updateSettings({ ear: { enabled: on }, ...(!on ? { wake: { enabled: false } } : {}) }),
+      toggleWake: (on) => this.updateSettings({ wake: { enabled: on }, ...(on ? { ear: { enabled: true } } : {}) }),
+      toggleDictationHud: (on) => this.updateSettings({ dictation: { hud: on } }),
+      toggleHandsFree: (on) => this.updateSettings({ dictation: { handsFree: on } }),
+      retryDictation: (id) => void this._retryFailedDictation(id),
+      clearFailedDictations: () => this.child?.postMessage({ type: "clear-failed-dictations" }),
+      copied: (label) => this.hud.show("", label || "Copied to clipboard", 1500),
+      copyMcpConfig: () => {
+        clipboard.writeText(JSON.stringify(this.getMcpConfig().configObject, null, 2));
+        this.hud.show("", "Copied MCP config to clipboard", 2000);
+      },
+      openSettings: (tab) => this.settingsWin.open(tab),
+    });
+    this.tray.start();
+    this._syncTrayMeta();
+  }
+
+  _syncTrayMeta() {
+    this.tray?.updateMeta({
+      hotkeys: this.settings.hotkeys,
+      meetingActive: this.status.meeting?.state === "recording",
+      earEnabled: Boolean(this.settings.ear.enabled),
+      wakeEnabled: Boolean(this.settings.wake.enabled),
+      wakePhrase: this.settings.wake.phrase,
+      dictationHud: this.settings.dictation.hud !== false,
+      handsFree: this.settings.dictation.handsFree !== false,
+      modelReady: this.models?.isInstalled() ?? false,
+      mcpEnabled: Boolean(this.settings.mcp.enabled),
+    });
+  }
+
+  async _startBridge() {
+    if (this.bridge) return;
+    const meetingsRoot = path.join(this.dataDir, "meetings");
+    this.bridge = new BridgeServer({
+      socketPath: path.join(this.userDataDir, "bridge.sock"),
+      getToken: () => this.secrets.ensureBridgeToken(),
+      handlers: {
+        status: () => this._fullState(),
+        recentDictations: (limit) => loadRecentDictations(this.dataDir, limit),
+        searchDictations: (q, limit) => searchDictations(this.dataDir, q, limit),
+        startMeeting: (opts) => {
+          this.hud.show("listening", "MCP client started meeting recording", 3000);
+          return this._request({ type: "meeting", action: "start", micOnly: Boolean(opts?.micOnly) });
+        },
+        stopMeeting: () => this._request({ type: "meeting", action: "stop" }),
+        listMeetings: (limit) => listMeetings(meetingsRoot, limit),
+        readMeeting: (id) => readMeeting(meetingsRoot, id),
+        searchMeetings: (q, limit) => searchMeetings(meetingsRoot, q, limit),
+        listDisplays: () => native.displays(),
+        captureScreen: async (opts) => {
+          const screens = await captureScreens(this.dataDir, opts);
+          if (screens.length) this.hud.show("", "MCP client captured screen", 2000);
+          return screens;
+        },
+        frontmostApp: () => native.frontApp(),
+        clipboardHistory: (q, limit) => this.clipHistory.search(q, limit),
+        searchFiles: async (q, { limit, kind }) => {
+          const hits = await searchFiles(q, { k: limit, kinds: kind === "image" ? "image" : null });
+          return hits.filter((h) => !h.sensitive).map((h) => ({ path: h.arg, title: h.title, kind: h.kind, lanes: h.lanes }));
+        },
+        manageDictionary: (args) => {
+          if (args.action === "list") return { terms: this.dictionary.list() };
+          if (args.action === "upsert") {
+            const term = this.dictionary.upsert(args);
+            this.hud.show("", `MCP updated dictionary: ${term.canonical}`, 2000);
+            return { term };
+          }
+          if (args.action === "remove") return { removed: this.dictionary.remove(args.id || args.canonical) };
+          throw new Error(`Unsupported dictionary action: ${args.action}`);
+        },
+        ambientEarRecent: (limit) => this._request({ type: "ear-recent", limit }),
+      },
+    });
+    await this.bridge.start();
+    this.log(`MCP bridge listening on ${this.bridge.socketPath}`);
+  }
+
+  async _stopBridge() {
+    if (!this.bridge) return;
+    await this.bridge.stop();
+    this.bridge = null;
+  }
+
+  _startDaemon() {
+    this.child = utilityProcess.fork(path.resolve(__dirname, "../daemon/process.js"), [], {
+      serviceName: "OpenSenses Daemon",
+      stdio: "pipe",
+    });
+    this.child.stdout?.on("data", (d) => this.log(`[daemon] ${String(d).trim()}`));
+    this.child.stderr?.on("data", (d) => this.log(`[daemon:err] ${String(d).trim()}`));
+    this.child.on("message", (msg) => this._onDaemonMessage(msg));
+    this.child.on("exit", (code) => {
+      this.log(`daemon exited (${code})`);
+      this.child = null;
+      this.status.dictation = { state: "idle", queued: 0 };
+      this.status.meeting = { state: "idle" };
+      this.status.ear = { state: "off" };
+      this.tray?.setState("idle");
+      this._syncTrayMeta();
+      this.hud.hide();
+      for (const [, p] of this.pending) p.reject(new Error("Daemon stopped."));
+      this.pending.clear();
+      if (!this.quitting) setTimeout(() => this._startDaemon(), 1500);
+    });
+    this.child.postMessage({ type: "config", settings: this._daemonSettings(), dataDir: this.dataDir, modelsDir: this.modelsDir });
+  }
+
+  _daemonSettings() {
+    if (!this.status.conflicts.dictate) return this.settings;
+    return { ...this.settings, hotkeys: { ...this.settings.hotkeys, dictate: "" } };
+  }
+
+  _request(msg, timeoutMs = 45000) {
+    if (!this.child) return Promise.reject(new Error("OpenSenses daemon is not running."));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error("OpenSenses daemon did not answer."));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (v) => (clearTimeout(timer), resolve(v)),
+        reject: (e) => (clearTimeout(timer), reject(e)),
+      });
+      this.child.postMessage({ ...msg, id });
+    });
+  }
+
+  _registerHotkeys() {
+    globalShortcut.unregisterAll();
+    this.status.hotkeys = {};
+    this.status.conflicts = config.conflicts(this.settings.hotkeys);
+    const snipAccel = this.settings.hotkeys.snip;
+    if (snipAccel && !this.status.conflicts.snip) {
+      let ok = false;
+      try {
+        ok = globalShortcut.register(snipAccel, () => void this.snip());
+      } catch {}
+      this.status.hotkeys.snip = { accelerator: snipAccel, ok };
+    } else {
+      this.status.hotkeys.snip = { accelerator: snipAccel || "", ok: false, reason: this.status.conflicts.snip || "off" };
+    }
+  }
+
+  _showDictationHud() {
+    if (this.settings.dictation.hud === false) {
+      this.hud.hide();
+      return false;
+    }
+    const d = this.status.dictation;
+    if (!d || d.state === "idle") return false;
+    const queued = d.queued || 0;
+    if (d.state === "listening" || d.state === "latched") {
+      const base = d.state === "latched" ? "Dictating (hands-free) · press Fn to stop" : "Dictating";
+      this.hud.show("listening", queued > 0 ? `${base} · ${queued} queued` : base);
+      return true;
+    }
+    if (d.state === "working") {
+      this.hud.show("working", queued > 1 ? `Transcribing (${queued} queued)` : "Transcribing");
+      return true;
+    }
+    return false;
+  }
+
+  async _cleanDictation(rawText) {
+    const t0 = Date.now();
+    if (this.settings.dictation.cleanup === false) {
+      return { cleanedText: rawText, appliedTerms: [], ms: 0, mode: "off" };
+    }
+    const plan = this.dictionary.planCleanup(rawText);
+    if (!plan.needsLlm || !this.isAiConfigured() || this.settings.ai.cleanupWithAi === false) {
+      return { cleanedText: plan.localText, appliedTerms: plan.applied, ms: Date.now() - t0, mode: "local" };
+    }
+    try {
+      const front = await Promise.race([native.frontApp().catch(() => null), new Promise((r) => setTimeout(() => r(null), 60))]);
+      const aiText = await aiClient.cleanDictationWithAi({
+        aiConfig: this.settings.ai,
+        apiKey: this.getApiKey(),
+        text: plan.localText,
+        matchedTerms: plan.matchedTerms,
+        frontApp: front?.name || "",
+      });
+      if (aiText) {
+        return { cleanedText: aiText, appliedTerms: plan.matchedCanonicals, ms: Date.now() - t0, mode: "ai" };
+      }
+    } catch {}
+    return { cleanedText: plan.localText, appliedTerms: plan.applied, ms: Date.now() - t0, mode: "local", fallback: "ai-fallback" };
+  }
+
+  _onDaemonMessage(msg) {
+    if (!msg || typeof msg !== "object") return;
+    switch (msg.type) {
+      case "reply": {
+        const p = this.pending.get(msg.id);
+        if (!p) return;
+        this.pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error));
+        else p.resolve(msg.result);
+        break;
+      }
+      case "ready":
+        this.status.daemon = { pid: msg.pid, at: new Date().toISOString() };
+        break;
+      case "log":
+        this.log(msg.line);
+        break;
+      case "hotkey":
+        this.status.hotkeys[msg.id] = { accelerator: msg.accelerator, ok: msg.ok, ...(msg.reason && msg.reason !== "ok" ? { reason: msg.reason } : {}) };
+        break;
+      case "trigger":
+        if (msg.id === "palette") this.palette.toggle();
+        break;
+      case "state":
+        if (msg.sense === "dictation") {
+          this.status.dictation = { state: msg.state, queued: msg.queued || 0 };
+          if (msg.state === "listening" || msg.state === "latched") {
+            this.tray?.setState("listening");
+            this._showDictationHud();
+          } else if (msg.state === "working") {
+            this.tray?.setState("processing");
+            this._showDictationHud();
+          } else {
+            this.tray?.setState(this.status.meeting?.state === "recording" ? "meeting" : "idle");
+            this.hud.hide();
+          }
+        } else if (msg.sense === "meeting") {
+          this.status.meeting = { state: msg.state, dir: msg.dir };
+          this._syncTrayMeta();
+          if (msg.state === "recording") {
+            this.tray?.setState("meeting");
+            this.hud.show("listening", "Recording meeting (mic + system audio)", 3000, () => this._showDictationHud());
+          } else if (msg.state === "transcribing") {
+            this.tray?.setState("processing");
+            this.hud.show("working", "Meeting saved · writing transcript offline", 3000, () => this._showDictationHud());
+          } else {
+            this.tray?.setState("idle");
+          }
+        } else if (msg.sense === "ear") {
+          this.status.ear = { state: msg.state, ...(msg.status || {}) };
+        }
+        break;
+      case "clean-dictation":
+        void this._cleanDictation(String(msg.rawText || "")).then((res) => {
+          this.child?.postMessage({ type: "clean-reply", id: msg.id, ...res });
+        });
+        break;
+      case "dictation-history-init":
+        this.tray?.setHistory({ recent: msg.recent, failed: msg.failed });
+        break;
+      case "dictation-failed":
+        this.tray?.setHistory({ failed: msg.failed });
+        break;
+      case "dictation-recovered": {
+        const texts = (msg.results || []).map((r) => r?.text).filter(Boolean);
+        for (const t of texts) this.tray?.addDictation(t);
+        if (texts.length) {
+          clipboard.writeText(texts.join(" "));
+          this.hud.show("", `Recovered ${texts.length} interrupted dictation(s) · copied to clipboard`, 5000);
+        }
+        break;
+      }
+      case "dictated": {
+        const r = msg.result;
+        if (r?.text) this.tray?.addDictation(r.text);
+        if (r?.typed && r.typed.ok === false) {
+          if (r.typed.reason === "accessibility") {
+            this.hud.show("", "Copied to clipboard · grant Accessibility to auto-paste", 5500);
+          } else if (r.text) {
+            clipboard.writeText(r.text);
+            this.hud.show("", "Paste failed · dictation copied to clipboard", 4000);
+          }
+        } else if (!r?.text && r?.reason === "no-audio") {
+          this.hud.show("", "Mic captured no audio · check input device", 2500);
+        }
+        break;
+      }
+      case "speech-ready":
+        this.tray?.updateMeta({ modelReady: true });
+        break;
+      case "meeting-recovered":
+        this.log(`recovering ${(msg.found || []).length} interrupted meeting(s)`);
+        break;
+      case "meeting-done":
+        this.hud.show("", `Meeting transcript ready (${msg.result?.lines || 0} lines)`, 3500);
+        break;
+      case "wake":
+        this.log(`wake word matched (${msg.phrase})`);
+        this.palette.open({ mode: "search", text: msg.question || "" });
+        if (msg.question && this.isAiConfigured()) void this._askAiInPalette(msg.question);
+        break;
+      case "error":
+        this.log(`error in ${msg.sense}: ${msg.message}`);
+        this.hud.show("", msg.message, 4000);
+        break;
+    }
+  }
+
+  async _retryFailedDictation(failureId) {
+    this.tray?.setRetrying(failureId);
+    const frontBefore = await native.frontApp().catch(() => null);
+    this.hud.show("working", "Retrying dictation…");
+    try {
+      const res = await this._request({ type: "retry-dictation", failureId, expectedBundleId: frontBefore?.bundleId || "" }, 60000);
+      if (res?.ok) {
+        if (res.copiedOnly && res.text) {
+          clipboard.writeText(res.text);
+          this.hud.show("", "Retried · copied to clipboard (active app changed)", 3000);
+        } else {
+          this.hud.show("", "Retried and pasted dictation", 2000);
+        }
+      } else {
+        this.hud.show("", "Retry found no speech · audio kept", 3500);
+      }
+    } catch (err) {
+      this.hud.show("", `Retry failed: ${err.message}`, 4000);
+    } finally {
+      this.tray?.setRetrying(null);
+    }
+  }
+
+  async snip() {
+    const res = await snipRegion(this.dataDir);
+    if (res.cancelled) return null;
+    if (res.empty) {
+      this.hud.show("", "Snip returned empty · grant Screen Recording permission in Settings", 5500);
+      return null;
+    }
+    if (!this.isAiConfigured()) {
+      const img = nativeImage.createFromDataURL(res.image);
+      if (!img.isEmpty()) clipboard.writeImage(img);
+      this.hud.show("", "Snip copied to clipboard (configure BYOK AI in Settings to ask questions)", 3500);
+      return res.image;
+    }
+    this.palette.open({ mode: "snip", image: res.image });
+    return res.image;
+  }
+
+  async look(question = "Here is what is on my screens right now. What am I looking at?") {
+    this.palette.open({ mode: "answer" });
+    const shots = await captureScreens(this.dataDir);
+    if (!shots.length) {
+      this.palette.sendAnswer({ error: "No screens captured. Grant Screen Recording permission in Settings.", done: true, pinned: true });
+      return;
+    }
+    const names = shots.map((s) => `${s.display}: ${s.name}${s.main ? " (main)" : ""}`).join(", ");
+    await this._askAiInPalette(`${question}\n\nDisplays: ${names}.`, { images: shots.map((s) => s.image) });
+  }
+
+  async _askAiInPalette(text, { images = [], turnId } = {}) {
+    const mySession = this.palette.sessionId;
+    const tid = turnId || `t-${Date.now()}`;
+    this.palette.askAbort?.abort();
+    const ac = new AbortController();
+    this.palette.askAbort = ac;
+    this.palette.pinned = true;
+
+    const firstImage = images.length === 1 ? images[0] : null;
+    if (!this.isAiConfigured()) {
+      this.palette.sendAnswer({
+        turnId: tid,
+        error: "No AI provider configured. Open OpenSenses Settings → Optional AI to add an OpenRouter key or connect local Ollama/LM Studio.",
+        needsAiConfig: true,
+        done: true,
+        pinned: true,
+        question: text,
+        image: firstImage,
+      });
+      return;
+    }
+
+    this.palette.sendAnswer({ turnId: tid, text: "", status: "Thinking…", pinned: true, question: text, image: firstImage });
+    const userMsg = { role: "user", content: aiClient.buildUserContent(text, images) };
+    const messages = [
+      { role: "system", content: "You are a concise, direct macOS desktop assistant inside OpenSenses. Answer clearly in plain Markdown." },
+      ...this.palette.chatHistory,
+      userMsg,
+    ];
+
+    try {
+      const out = await aiClient.askStream({
+        aiConfig: this.settings.ai,
+        apiKey: this.getApiKey(),
+        messages,
+        signal: ac.signal,
+        onDelta: (_d, full, model) => {
+          if (mySession !== this.palette.sessionId) return;
+          this.palette.sendAnswer({ turnId: tid, text: full, status: "", model, pinned: true, question: text, image: firstImage });
+        },
+      });
+      if (mySession !== this.palette.sessionId) return;
+      this.palette.chatHistory.push(userMsg, { role: "assistant", content: out.text });
+      this.palette.sendAnswer({ turnId: tid, text: out.text, status: "", model: out.model, done: true, pinned: true, question: text, image: firstImage });
+    } catch (err) {
+      if (mySession !== this.palette.sessionId || ac.signal.aborted) return;
+      this.palette.sendAnswer({ turnId: tid, error: err.message, status: "", done: true, pinned: true, question: text, image: firstImage });
+    } finally {
+      if (this.palette.askAbort === ac) this.palette.askAbort = null;
+    }
+  }
+
+  async _runPaletteItem(item, extra = {}) {
+    const ALLOWED_TYPES = new Set(["app", "folder", "file", "pane", "url", "clip", "copy", "calc", "action", "term", "sh", "ai", "ai-followup", "snip-send", "sense"]);
+    if (!item || typeof item !== "object" || !ALLOWED_TYPES.has(item.type)) return;
+    if (item.arg !== undefined && typeof item.arg !== "string") return;
+    engine.extras.rememberOpen(item);
+    const reveal = (p) => execFile("/usr/bin/open", ["-R", p], (err) => err && shell.showItemInFolder(p));
+    switch (item.type) {
+      case "app":
+        this.palette.hide();
+        return extra?.reveal ? reveal(item.arg) : execFile("open", ["-a", item.arg]);
+      case "folder":
+      case "file":
+        this.palette.hide();
+        return extra?.reveal ? reveal(item.arg) : shell.openPath(item.arg);
+      case "pane":
+      case "url":
+        this.palette.hide();
+        return shell.openExternal(item.arg);
+      case "clip":
+        if (extra?.reveal && item.clip?.path) {
+          this.palette.hide();
+          return reveal(item.clip.path);
+        }
+        if (item.clip) this.clipHistory.restore(item.clip);
+        return this.palette.hide();
+      case "copy":
+      case "calc":
+        clipboard.writeText(String(item.arg || ""));
+        this.palette.hide();
+        this.hud.show("", "Copied to clipboard", 1500);
+        return;
+      case "action": {
+        this.palette.hide();
+        const cmd = engine.ACTION_CMDS[item.arg];
+        if (cmd) execFile(cmd[0], cmd[1]);
+        return;
+      }
+      case "term":
+        this.palette.hide();
+        return engine.extras.openInTerminal(item.arg);
+      case "sh": {
+        this.palette.sendAnswer({ text: "", steps: [`Running: ${item.arg}`] });
+        const res = await engine.extras.runShell(item.arg);
+        return this.palette.sendAnswer({ text: res.text, steps: [], done: true, ...(res.ok ? {} : { error: res.text }) });
+      }
+      case "ai":
+      case "ai-followup": {
+        const imgs = item.type === "ai" && wantsScreens(item.arg) ? (await captureScreens(this.dataDir)).map((x) => x.image) : [];
+        return this._askAiInPalette(item.arg, { images: imgs, turnId: extra?.turnId });
+      }
+      case "snip-send":
+        return this._askAiInPalette(item.arg || "What is in this image?", { images: extra.image ? [extra.image] : [], turnId: extra?.turnId });
+      case "sense":
+        return this._runSenseAction(item.arg);
+    }
+  }
+
+  async _runSenseAction(id) {
+    if (id === "dictate") {
+      this.palette.hide();
+      this.child?.postMessage({ type: "dictate", action: "toggle" });
+    } else if (id === "meeting-start") {
+      this.palette.hide();
+      await this._request({ type: "meeting", action: "start" });
+    } else if (id === "meeting-stop") {
+      this.palette.hide();
+      await this._request({ type: "meeting", action: "stop" });
+    } else if (id === "snip") {
+      this.palette.hide();
+      await this.snip();
+    } else if (id === "look") {
+      await this.look();
+    } else if (id === "ear-toggle") {
+      this.palette.hide();
+      const next = !this.settings.ear.enabled;
+      this.updateSettings({ ear: { enabled: next }, ...(!next ? { wake: { enabled: false } } : {}) });
+    } else if (id === "settings") {
+      this.palette.hide();
+      this.settingsWin.open("general");
+    }
+  }
+
+  async _requestPermission(kind) {
+    const perms = await requestPermission(kind);
+    if (perms.input && this.status.hotkeys.dictate && !this.status.hotkeys.dictate.ok) {
+      this.child?.postMessage({ type: "config", settings: this._daemonSettings(), dataDir: this.dataDir, modelsDir: this.modelsDir });
+    }
+    return perms;
+  }
+
+  updateSettings(patch) {
+    const next = config.sanitizePatch(this.settings, patch);
+    this.settings = next;
+    config.save(this.settingsFile, this.settings);
+    this._registerHotkeys();
+    this._applyDockPolicy();
+    this._syncTrayMeta();
+    this.child?.postMessage({ type: "config", settings: this._daemonSettings(), dataDir: this.dataDir, modelsDir: this.modelsDir });
+    if (this.settings.dictation.hud === false) this.hud.hide();
+    if (this.settings.mcp.enabled) void this._startBridge();
+    else void this._stopBridge();
+    return { settings: this.settings, hotkeys: this.status.hotkeys, conflicts: this.status.conflicts };
+  }
+
+  async _fullState() {
+    const [permissions, daemonStatus] = await Promise.all([
+      readPermissions(),
+      this._request({ type: "status" }, 5000).catch(() => null),
+    ]);
+    return {
+      settings: this.settings,
+      hotkeys: this.status.hotkeys,
+      conflicts: this.status.conflicts,
+      permissions,
+      model: this.models.status(),
+      daemon: daemonStatus,
+      hasOpenrouterKey: this.secrets.has("openrouterApiKey"),
+      aiConfigured: this.isAiConfigured(),
+      mcp: this.getMcpConfig(),
+      dataDir: this.dataDir,
+    };
+  }
+
+  async shutdown() {
+    this.quitting = true;
+    globalShortcut.unregisterAll();
+    this.clipHistory?.stop();
+    try {
+      this.child?.postMessage({ type: "quit" });
+    } catch {}
+    await this._stopBridge().catch(() => null);
+    this.hud.destroy();
+    this.palette?.destroy();
+    this.settingsWin?.destroy();
+    this.tray?.destroy();
+  }
+}
+
+module.exports = { Coordinator };

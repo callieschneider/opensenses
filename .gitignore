@@ -1,0 +1,17 @@
+node_modules/
+dist/
+build/
+native/bin/
+test/fixtures/*.wav
+.public-blocklist.txt
+.DS_Store
+*.log
+*.dmg
+*.zip
+*.tar.bz2
+.env
+.env.*
+*.p12
+*.cer
+*.key
+*.pem

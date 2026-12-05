@@ -1,0 +1,25 @@
+// Narrow contextBridge preload for the local Settings & Onboarding window.
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("opensensesSettings", {
+  getState: () => ipcRenderer.invoke("settings:get-state"),
+  update: (patch) => ipcRenderer.invoke("settings:update", patch),
+  requestPermission: (kind) => ipcRenderer.invoke("settings:request-permission", kind),
+  refreshPermissions: () => ipcRenderer.invoke("settings:refresh-permissions"),
+  downloadModel: () => ipcRenderer.invoke("settings:model-download"),
+  cancelModelDownload: () => ipcRenderer.invoke("settings:model-cancel"),
+  dictList: () => ipcRenderer.invoke("settings:dict-list"),
+  dictUpsert: (entry) => ipcRenderer.invoke("settings:dict-upsert", entry),
+  dictRemove: (id) => ipcRenderer.invoke("settings:dict-remove", id),
+  setSecret: (key, value) => ipcRenderer.invoke("settings:secret-set", { key, value }),
+  testAi: () => ipcRenderer.invoke("settings:ai-test"),
+  getMcpConfig: () => ipcRenderer.invoke("settings:mcp-config"),
+  copyText: (text) => ipcRenderer.invoke("settings:copy-text", text),
+  openFolder: (which) => ipcRenderer.invoke("settings:open-folder", which),
+  openExternal: (url) => ipcRenderer.send("settings:open-external", url),
+  on: (channel, cb) => {
+    const allowed = ["settings:model-progress", "settings:tab"];
+    if (!allowed.includes(channel)) return;
+    ipcRenderer.on(channel, (_e, payload) => cb(payload));
+  },
+});

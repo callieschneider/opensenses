@@ -1,0 +1,39 @@
+{
+  "name": "opensenses",
+  "productName": "OpenSenses",
+  "version": "0.1.0",
+  "description": "Local macOS dictation, 2-channel meeting recorder, command palette, shared ambient ear, and MCP server — zero cloud or AI keys required.",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "main": "src/main/index.js",
+  "bin": {
+    "opensenses-mcp": "bin/opensenses-mcp.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "os": [
+    "darwin"
+  ],
+  "scripts": {
+    "start": "npm run build:native && electron .",
+    "build:native": "node scripts/build-native.mjs",
+    "build:icon": "node scripts/make-icon.mjs",
+    "build": "node scripts/build-app.mjs",
+    "install-app": "node scripts/build-app.mjs --install",
+    "release:dmg": "node scripts/release-dmg.mjs",
+    "mcp": "node bin/opensenses-mcp.js",
+    "check:public": "node scripts/check-public.mjs",
+    "test:fixtures": "node test/generate-fixtures.mjs",
+    "test:units": "node --test test/units.test.js test/mcp.test.js",
+    "test:speech": "node -e 'require(\"electron\")' >/dev/null && ELECTRON_RUN_AS_NODE=1 ./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron --test test/speech.test.js test/meeting.test.js",
+    "test": "node test/generate-fixtures.mjs && node --test test/units.test.js test/mcp.test.js && npm run test:speech",
+    "verify": "npm run build:native && npm run check:public && npm test"
+  },
+  "dependencies": {
+    "sherpa-onnx-node": "1.13.4"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.6.0"
+  }
+}
