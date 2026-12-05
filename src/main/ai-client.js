@@ -15,7 +15,7 @@ function resolveEndpoint(aiConfig, apiKey) {
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${apiKey}`,
-        "http-referer": "https://github.com/opensenses/opensenses",
+        "http-referer": "https://github.com/callieschneider/opensenses",
         "x-title": "OpenSenses",
       },
     };

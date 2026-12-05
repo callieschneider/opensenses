@@ -26,10 +26,8 @@ Download the signed and notarized `.dmg` from GitHub Releases and drag **OpenSen
 
 ### Homebrew Cask
 
-Once published to a Homebrew tap (or `homebrew-cask`):
-
 ```bash
-brew tap opensenses/tap
+brew tap callieschneider/tap
 brew install --cask opensenses
 ```
 
@@ -38,7 +36,7 @@ Homebrew also links `opensenses-mcp` onto your `PATH`.
 ### Build from Source
 
 ```bash
-git clone https://github.com/opensenses/opensenses.git
+git clone https://github.com/callieschneider/opensenses.git
 cd opensenses
 npm install
 npm run install-app
