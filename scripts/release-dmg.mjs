@@ -39,8 +39,45 @@ function notaryAuthArgs() {
   process.exit(1);
 }
 
+function unlockSigningKeychain() {
+  const keychain = process.env.OPENSENSES_SIGNING_KEYCHAIN;
+  const passFile = process.env.OPENSENSES_SIGNING_KEYCHAIN_PASS_FILE;
+  if (!keychain || !passFile || !fs.existsSync(keychain) || !fs.existsSync(passFile)) return;
+  execFileSync("security", ["unlock-keychain", "-p", fs.readFileSync(passFile, "utf8").trim(), keychain], { stdio: "ignore" });
+}
+
 function notarize(file) {
-  execFileSync("xcrun", ["notarytool", "submit", file, "--wait", ...notaryAuthArgs()], { stdio: "inherit" });
+  const res = spawnSync("xcrun", ["notarytool", "submit", file, "--wait", "--output-format", "json", ...notaryAuthArgs()], {
+    encoding: "utf8",
+  });
+  let parsed = null;
+  try {
+    parsed = JSON.parse(res.stdout || "{}");
+  } catch {}
+  console.log(res.stdout || res.stderr || "");
+  if (res.status !== 0 || parsed?.status !== "Accepted") {
+    if (parsed?.id) {
+      spawnSync("xcrun", ["notarytool", "log", parsed.id, ...notaryAuthArgs()], { stdio: "inherit" });
+    }
+    console.error(`Notarization failed for ${file} (status=${parsed?.status || "unknown"}).`);
+    process.exit(1);
+  }
+}
+
+function waitForSubmission(submissionId) {
+  const res = spawnSync("xcrun", ["notarytool", "wait", submissionId, "--output-format", "json", ...notaryAuthArgs()], {
+    encoding: "utf8",
+  });
+  let parsed = null;
+  try {
+    parsed = JSON.parse(res.stdout || "{}");
+  } catch {}
+  console.log(res.stdout || res.stderr || "");
+  if (res.status !== 0 || parsed?.status !== "Accepted") {
+    spawnSync("xcrun", ["notarytool", "log", submissionId, ...notaryAuthArgs()], { stdio: "inherit" });
+    console.error(`Notarization failed for submission ${submissionId} (status=${parsed?.status || "unknown"}).`);
+    process.exit(1);
+  }
 }
 
 // Apple's ticket can take a moment to become stapleable after acceptance.
@@ -59,7 +96,13 @@ if (!skipNotarize && !identity.startsWith("Developer ID Application:")) {
   process.exit(1);
 }
 
-execFileSync(process.execPath, [path.join(root, "scripts/build-app.mjs")], { stdio: "inherit" });
+const resumeId = process.env.APPLE_RESUME_SUBMISSION_ID || "";
+
+if (!resumeId) {
+  execFileSync(process.execPath, [path.join(root, "scripts/build-app.mjs")], { stdio: "inherit" });
+} else {
+  console.log(`Resuming notarization submission ${resumeId} using existing built app...`);
+}
 
 const appPath = path.join(root, `dist/OpenSenses-darwin-${arch}/OpenSenses.app`);
 if (!fs.existsSync(appPath)) {
@@ -70,13 +113,17 @@ if (!fs.existsSync(appPath)) {
 // 1. Notarize the app itself and staple the ticket into the bundle, so the app passes
 //    Gatekeeper even when it is copied off the disk image or opened without a network.
 if (!skipNotarize) {
-  const zipPath = path.join(root, "dist", "OpenSenses-notarize.zip");
-  fs.rmSync(zipPath, { force: true });
-  execFileSync("ditto", ["-c", "-k", "--keepParent", appPath, zipPath], { stdio: "inherit" });
-  try {
-    notarize(zipPath);
-  } finally {
+  if (resumeId) {
+    waitForSubmission(resumeId);
+  } else {
+    const zipPath = path.join(root, "dist", "OpenSenses-notarize.zip");
     fs.rmSync(zipPath, { force: true });
+    execFileSync("ditto", ["-c", "-k", "--keepParent", appPath, zipPath], { stdio: "inherit" });
+    try {
+      notarize(zipPath);
+    } finally {
+      fs.rmSync(zipPath, { force: true });
+    }
   }
   stapleWithRetry(appPath);
   execFileSync("xcrun", ["stapler", "validate", appPath], { stdio: "inherit" });
@@ -97,6 +144,7 @@ execFileSync("hdiutil", ["create", "-volname", "OpenSenses", "-srcfolder", stage
 fs.rmSync(stageDir, { recursive: true, force: true });
 
 if (identity) {
+  unlockSigningKeychain();
   execFileSync("codesign", ["--force", "--sign", identity, "--timestamp", dmgPath], { stdio: "inherit" });
 }
 
