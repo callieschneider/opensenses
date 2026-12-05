@@ -1,6 +1,6 @@
 cask "opensenses" do
   version "0.1.0"
-  sha256 "REPLACE_WITH_ARM64_DMG_SHA256"
+  sha256 "2aba936023a9f900b27029bbe2988a6c6da368ac8617179c9a7454554821956e"
 
   url "https://github.com/callieschneider/opensenses/releases/download/v#{version}/OpenSenses-#{version}-arm64.dmg"
   name "OpenSenses"
