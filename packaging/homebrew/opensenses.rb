@@ -9,11 +9,8 @@ cask "opensenses" do
 
   depends_on arch: :arm64
   depends_on macos: ">= :sonoma" # 2-channel Core Audio Process Tap requires macOS 14.2+
-  depends_on formula: "node"
 
   app "OpenSenses.app"
-  binary "#{appdir}/OpenSenses.app/Contents/Resources/app.asar.unpacked/bin/opensenses-mcp.js",
-         target: "opensenses-mcp"
 
   zap trash: [
     "~/Library/Application Support/OpenSenses",

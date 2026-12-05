@@ -31,8 +31,6 @@ brew tap callieschneider/tap
 brew install --cask opensenses
 ```
 
-Homebrew also links `opensenses-mcp` onto your `PATH`.
-
 ### Build from Source
 
 ```bash
@@ -113,20 +111,17 @@ nc -U "$HOME/Library/Application Support/OpenSenses/ear.sock"
 
 ## Signing & Notarized Release Builds
 
-Maintainers with an Apple Developer ID certificate can produce a signed, notarized `.dmg` and SHA256 for Homebrew Cask:
+Maintainers with an Apple Developer ID certificate can produce a signed, notarized `.dmg` and SHA256 for Homebrew Cask. Notarization accepts an App Store Connect API key (App Store Connect, Users and Access, Integrations), which works without a keychain prompt:
 
 ```bash
-# One-time: store notarytool credentials in Keychain
-xcrun notarytool store-credentials "opensenses-notary" \
-  --apple-id "you@example.com" \
-  --team-id "YOURTEAMID" \
-  --password "app-specific-password"
-
-# Build signed, Hardened Runtime, notarized DMG
 APPLE_SIGN_IDENTITY="Developer ID Application: Your Name (YOURTEAMID)" \
-APPLE_NOTARY_PROFILE="opensenses-notary" \
+APPLE_NOTARY_KEY="/secure/path/AuthKey_KEYID.p8" \
+APPLE_NOTARY_KEY_ID="KEYID" \
+APPLE_NOTARY_ISSUER="issuer-uuid" \
 npm run release:dmg
 ```
+
+The script signs the app with the Hardened Runtime, notarizes and staples the app bundle, then packages, notarizes, and staples the disk image. To keep signing unattended when the identity lives in a dedicated keychain, also set `OPENSENSES_SIGNING_KEYCHAIN` and `OPENSENSES_SIGNING_KEYCHAIN_PASS_FILE`.
 
 Update `packaging/homebrew/opensenses.rb` with the printed version and SHA256.
 

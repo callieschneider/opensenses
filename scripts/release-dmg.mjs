@@ -1,19 +1,19 @@
 #!/usr/bin/env node
-// Builds a signed & Apple-notarized OpenSenses-<version>-<arch>.dmg ready for GitHub Releases
-// and Homebrew Cask distribution.
+// Builds, signs, notarizes, and staples OpenSenses, then packages the release DMG for
+// GitHub Releases and Homebrew Cask distribution.
 //
-// Required environment variables for notarized release:
+// Required environment variables for a notarized release:
 //   APPLE_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
-//   Either:
-//     APPLE_NOTARY_PROFILE="opensenses-notary"   (created via: xcrun notarytool store-credentials)
-//   Or:
-//     APPLE_ID="you@example.com"
-//     APPLE_TEAM_ID="YOURTEAMID"
-//     APPLE_APP_PASSWORD="xxxx-xxxx-xxxx-xxxx"
+//   Notarization credentials, either an App Store Connect API key (works unattended):
+//     APPLE_NOTARY_KEY="/secure/path/AuthKey_KEYID.p8"
+//     APPLE_NOTARY_KEY_ID="KEYID"
+//     APPLE_NOTARY_ISSUER="issuer-uuid"
+//   Or a notarytool keychain profile (created with: xcrun notarytool store-credentials):
+//     APPLE_NOTARY_PROFILE="opensenses-notary"
 //
 // Optional:
-//   SKIP_NOTARIZE=1  (build & sign DMG only, skip Apple notarytool submission)
-import { execFileSync } from "node:child_process";
+//   SKIP_NOTARIZE=1  (build, sign, and package the DMG without submitting to Apple)
+import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,8 +25,37 @@ const arch = process.env.OPENSENSES_ARCH || process.arch;
 const identity = process.env.APPLE_SIGN_IDENTITY || "";
 const skipNotarize = process.env.SKIP_NOTARIZE === "1";
 
+function sleep(seconds) {
+  execFileSync("sleep", [String(seconds)]);
+}
+
+function notaryAuthArgs() {
+  if (process.env.APPLE_NOTARY_KEY && process.env.APPLE_NOTARY_KEY_ID && process.env.APPLE_NOTARY_ISSUER) {
+    fs.accessSync(process.env.APPLE_NOTARY_KEY, fs.constants.R_OK);
+    return ["--key", process.env.APPLE_NOTARY_KEY, "--key-id", process.env.APPLE_NOTARY_KEY_ID, "--issuer", process.env.APPLE_NOTARY_ISSUER];
+  }
+  if (process.env.APPLE_NOTARY_PROFILE) return ["--keychain-profile", process.env.APPLE_NOTARY_PROFILE];
+  console.error("Set APPLE_NOTARY_KEY + APPLE_NOTARY_KEY_ID + APPLE_NOTARY_ISSUER (or APPLE_NOTARY_PROFILE) to notarize.");
+  process.exit(1);
+}
+
+function notarize(file) {
+  execFileSync("xcrun", ["notarytool", "submit", file, "--wait", ...notaryAuthArgs()], { stdio: "inherit" });
+}
+
+// Apple's ticket can take a moment to become stapleable after acceptance.
+function stapleWithRetry(target, attempts = 6) {
+  for (let i = 1; i <= attempts; i++) {
+    const res = spawnSync("xcrun", ["stapler", "staple", target], { encoding: "utf8" });
+    if (res.status === 0) return;
+    if (i < attempts) sleep(10);
+  }
+  console.error(`Could not staple a notarization ticket to ${target}`);
+  process.exit(1);
+}
+
 if (!skipNotarize && !identity.startsWith("Developer ID Application:")) {
-  console.error('Set APPLE_SIGN_IDENTITY="Developer ID Application: ..." (or pass SKIP_NOTARIZE=1 for unsigned local DMG).');
+  console.error('Set APPLE_SIGN_IDENTITY="Developer ID Application: ..." (or pass SKIP_NOTARIZE=1 for an unsigned local DMG).');
   process.exit(1);
 }
 
@@ -38,51 +67,51 @@ if (!fs.existsSync(appPath)) {
   process.exit(1);
 }
 
+// 1. Notarize the app itself and staple the ticket into the bundle, so the app passes
+//    Gatekeeper even when it is copied off the disk image or opened without a network.
+if (!skipNotarize) {
+  const zipPath = path.join(root, "dist", "OpenSenses-notarize.zip");
+  fs.rmSync(zipPath, { force: true });
+  execFileSync("ditto", ["-c", "-k", "--keepParent", appPath, zipPath], { stdio: "inherit" });
+  try {
+    notarize(zipPath);
+  } finally {
+    fs.rmSync(zipPath, { force: true });
+  }
+  stapleWithRetry(appPath);
+  execFileSync("xcrun", ["stapler", "validate", appPath], { stdio: "inherit" });
+}
+
+// 2. Package the disk image (app + symlink to /Applications) and sign it.
 const stageDir = path.join(root, "dist/dmg-stage");
 const dmgName = `OpenSenses-${pkg.version}-${arch}.dmg`;
 const dmgPath = path.join(root, "dist", dmgName);
-
 fs.rmSync(stageDir, { recursive: true, force: true });
 fs.rmSync(dmgPath, { force: true });
 fs.mkdirSync(stageDir, { recursive: true });
-
 execFileSync("cp", ["-R", appPath, path.join(stageDir, "OpenSenses.app")], { stdio: "inherit" });
 fs.symlinkSync("/Applications", path.join(stageDir, "Applications"));
-
-execFileSync(
-  "hdiutil",
-  ["create", "-volname", "OpenSenses", "-srcfolder", stageDir, "-ov", "-format", "UDZO", dmgPath],
-  { stdio: "inherit" },
-);
+execFileSync("hdiutil", ["create", "-volname", "OpenSenses", "-srcfolder", stageDir, "-ov", "-format", "UDZO", dmgPath], {
+  stdio: "inherit",
+});
 fs.rmSync(stageDir, { recursive: true, force: true });
 
 if (identity) {
   execFileSync("codesign", ["--force", "--sign", identity, "--timestamp", dmgPath], { stdio: "inherit" });
 }
 
+// 3. Notarize and staple the disk image as well.
 if (!skipNotarize) {
-  const notaryArgs = ["notarytool", "submit", dmgPath, "--wait"];
-  if (process.env.APPLE_NOTARY_PROFILE) {
-    notaryArgs.push("--keychain-profile", process.env.APPLE_NOTARY_PROFILE);
-  } else if (process.env.APPLE_ID && process.env.APPLE_TEAM_ID && process.env.APPLE_APP_PASSWORD) {
-    notaryArgs.push(
-      "--apple-id",
-      process.env.APPLE_ID,
-      "--team-id",
-      process.env.APPLE_TEAM_ID,
-      "--password",
-      process.env.APPLE_APP_PASSWORD,
-    );
-  } else {
-    console.error("Set APPLE_NOTARY_PROFILE or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD to notarize.");
-    process.exit(1);
-  }
-  execFileSync("xcrun", notaryArgs, { stdio: "inherit" });
-  execFileSync("xcrun", ["stapler", "staple", dmgPath], { stdio: "inherit" });
+  notarize(dmgPath);
+  stapleWithRetry(dmgPath);
   execFileSync("xcrun", ["stapler", "validate", dmgPath], { stdio: "inherit" });
 }
 
+const verdict = spawnSync("spctl", ["-a", "-vvv", "-t", "exec", appPath], { encoding: "utf8" });
+console.log(`Gatekeeper: ${(verdict.stderr || verdict.stdout || "").trim().split("\n").join(" | ")}`);
+
 const sha256 = crypto.createHash("sha256").update(fs.readFileSync(dmgPath)).digest("hex");
-console.log(`\nRelease DMG ready: ${dmgPath}`);
+const sizeMb = (fs.statSync(dmgPath).size / (1024 * 1024)).toFixed(0);
+console.log(`\nRelease DMG ready: ${path.relative(root, dmgPath)} (${sizeMb} MB)`);
 console.log(`SHA256: ${sha256}`);
-console.log("Update packaging/homebrew/opensenses.rb with the version and sha256 above.");
+console.log("Put this version and SHA256 into packaging/homebrew/opensenses.rb.");
