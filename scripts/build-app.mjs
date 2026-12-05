@@ -85,52 +85,52 @@ function signItem(target, extraArgs = []) {
   run("codesign", args);
 }
 
-const unpackedDir = path.join(appPath, "Contents/Resources/app.asar.unpacked");
-const unpackedBins = fs.existsSync(unpackedDir)
-  ? run("find", [
-      unpackedDir,
-      "-type",
-      "f",
-      "(",
-      "-name",
-      "*.node",
-      "-o",
-      "-name",
-      "*.dylib",
-      "-o",
-      "-name",
-      "opensenses-helper",
-      "-o",
-      "-name",
-      "opensenses-recorder",
-      ")",
-    ])
-      .split("\n")
-      .filter(Boolean)
-  : [];
+// Apple rejects a notarization for any Mach-O file in the bundle that lacks a Developer ID
+// signature, the hardened runtime, and a secure timestamp. That includes loose executables
+// nested inside frameworks (Electron's app_shim_loader, Squirrel's ShipIt), so every binary
+// in Contents is found by its file signature rather than by name.
+const MACHO_MAGIC = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca]);
 
-const nestedFrameworks = run("find", [
+function isMachO(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const head = Buffer.alloc(4);
+    if (fs.readSync(fd, head, 0, 4, 0) < 4) return false;
+    return MACHO_MAGIC.has(head.readUInt32LE(0)) || MACHO_MAGIC.has(head.readUInt32BE(0));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+const depth = (p) => p.split(path.sep).length;
+const allFiles = run("find", [path.join(appPath, "Contents"), "-type", "f"]).split("\n").filter(Boolean);
+
+// 1. Loose binaries, deepest first, so each one is signed before the bundle that seals it.
+const machoFiles = allFiles.filter((f) => !f.endsWith(".app") && isMachO(f)).sort((a, b) => depth(b) - depth(a));
+for (const file of machoFiles) signItem(file);
+
+// 2. Nested bundles (helper apps and frameworks), deepest first.
+const nestedBundles = run("find", [
   path.join(appPath, "Contents/Frameworks"),
   "-depth",
+  "-type",
+  "d",
   "(",
   "-name",
   "*.app",
   "-o",
   "-name",
   "*.framework",
-  "-o",
-  "-name",
-  "*.dylib",
-  "-o",
-  "-name",
-  "chrome_crashpad_handler",
   ")",
 ])
   .split("\n")
   .filter(Boolean);
 
-for (const item of [...unpackedBins, ...nestedFrameworks]) {
-  signItem(item);
+for (const bundle of nestedBundles) {
+  signItem(bundle);
 }
 signItem(appPath, ["--identifier", BUNDLE_ID]);
 run("codesign", ["--verify", "--deep", "--strict", appPath]);
