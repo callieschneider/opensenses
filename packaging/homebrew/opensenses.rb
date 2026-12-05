@@ -8,7 +8,7 @@ cask "opensenses" do
   homepage "https://github.com/callieschneider/opensenses"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :sonoma" # 2-channel Core Audio Process Tap requires macOS 14.2+
+  depends_on macos: :sonoma # 2-channel Core Audio Process Tap requires macOS 14.2+
 
   app "OpenSenses.app"
 
