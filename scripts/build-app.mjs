@@ -24,6 +24,16 @@ function run(cmd, args, opts = {}) {
   return execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...opts });
 }
 
+// Optional: unlock a dedicated keychain that holds the Developer ID identity, so signing
+// runs unattended. Set OPENSENSES_SIGNING_KEYCHAIN and OPENSENSES_SIGNING_KEYCHAIN_PASS_FILE.
+function unlockSigningKeychain() {
+  const keychain = process.env.OPENSENSES_SIGNING_KEYCHAIN;
+  const passFile = process.env.OPENSENSES_SIGNING_KEYCHAIN_PASS_FILE;
+  if (!keychain || !passFile || !fs.existsSync(keychain) || !fs.existsSync(passFile)) return;
+  run("security", ["unlock-keychain", "-p", fs.readFileSync(passFile, "utf8").trim(), keychain]);
+}
+
+unlockSigningKeychain();
 console.log(`Building ${APP_NAME} (${ARCH}, identity=${SIGN_IDENTITY}, hardened=${HARDENED})`);
 execFileSync(process.execPath, [path.join(root, "scripts/build-native.mjs")], { stdio: "inherit" });
 execFileSync(process.execPath, [path.join(root, "scripts/make-icon.mjs")], { stdio: "inherit" });
@@ -59,6 +69,7 @@ const [outDir] = await packager({
   ],
   extendInfo: {
     LSUIElement: true,
+    LSMinimumSystemVersion: "14.2",
     NSMicrophoneUsageDescription: "OpenSenses uses your microphone for offline dictation, optional Shared Ear, and meeting recording.",
     NSAudioCaptureUsageDescription: "OpenSenses captures macOS system audio when you start a 2-channel meeting recording.",
     NSAppleEventsUsageDescription: "OpenSenses runs optional macOS actions from the Command Palette such as toggling Dark Mode or opening Terminal.",
