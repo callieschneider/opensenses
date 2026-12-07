@@ -27,6 +27,9 @@ class SensesTray {
     this.hotkeys = {};
     this.meetingActive = false;
     this.earEnabled = false;
+    this.cameraEnabled = false;
+    this.cameraCount = 0;
+    this.cameraList = [];
     this.wakeEnabled = false;
     this.wakePhrase = "hey computer";
     this.dictationHud = true;
@@ -55,6 +58,7 @@ class SensesTray {
     this.loadIcons();
     this.tray = new Tray(this.icons.idle || nativeImage.createEmpty());
     this.tray.setToolTip("OpenSenses");
+    this.tray.on("mouse-down", () => this.handlers.refreshCameras?.());
     this.refreshMenu();
   }
 
@@ -97,6 +101,9 @@ class SensesTray {
     if (meta.hotkeys) this.hotkeys = meta.hotkeys;
     if (typeof meta.meetingActive === "boolean") this.meetingActive = meta.meetingActive;
     if (typeof meta.earEnabled === "boolean") this.earEnabled = meta.earEnabled;
+    if (typeof meta.cameraEnabled === "boolean") this.cameraEnabled = meta.cameraEnabled;
+    if (typeof meta.cameraCount === "number") this.cameraCount = meta.cameraCount;
+    if (Array.isArray(meta.cameraList)) this.cameraList = meta.cameraList;
     if (typeof meta.wakeEnabled === "boolean") this.wakeEnabled = meta.wakeEnabled;
     if (typeof meta.wakePhrase === "string") this.wakePhrase = meta.wakePhrase;
     if (typeof meta.dictationHud === "boolean") this.dictationHud = meta.dictationHud;
@@ -133,6 +140,29 @@ class SensesTray {
         enabled: this.modelReady,
         checked: this.earEnabled,
         click: (mi) => h.toggleEar(Boolean(mi.checked)),
+      },
+      {
+        label: `Cameras (Agent Eyes) · ${this.cameraEnabled ? `On (${this.cameraCount})` : "Off"}`,
+        submenu: [
+          {
+            label: "Allow Agents to Use Cameras",
+            type: "checkbox",
+            checked: this.cameraEnabled,
+            click: (mi) => h.toggleCamera?.(Boolean(mi.checked)),
+          },
+          { type: "separator" },
+          ...(this.cameraList.length
+            ? this.cameraList.map((cam) => ({
+                label: `${cam.deviceName} (${cam.alias})${cam.online ? "" : " · offline"}`,
+                type: "checkbox",
+                checked: Boolean(cam.enabled),
+                click: (mi) => h.toggleCameraDevice?.(cam, Boolean(mi.checked)),
+              }))
+            : [{ label: "No cameras detected", enabled: false }]),
+          { type: "separator" },
+          { label: "Open Camera Captures Folder", click: () => h.openCameraCaptures?.() },
+          { label: "Open Settings → Cameras", click: () => h.openSettings("cameras") },
+        ],
       },
       {
         label: `Wake Word (${truncate(this.wakePhrase || "hey computer", 24)})`,

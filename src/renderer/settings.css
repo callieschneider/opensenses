@@ -73,3 +73,9 @@ input:focus, select:focus { border-color: var(--accent); }
 .dict-canon { font-weight: 600; font-size: 13px; }
 .dict-alias { font-size: 12px; color: var(--muted); }
 .code-box { margin: 0; padding: 12px; background: #0f1115; border: 1px solid var(--line); border-radius: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-x: auto; user-select: text; -webkit-user-select: text; white-space: pre; }
+.cam-list { display: flex; flex-direction: column; gap: 10px; }
+.cam-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; }
+.cam-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.cam-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cam-fields { display: grid; grid-template-columns: 160px 1fr auto; gap: 8px; align-items: end; }
+.cam-preview-img { width: 100%; max-height: 360px; object-fit: contain; border-radius: 8px; background: #0b0d10; border: 1px solid var(--line); }

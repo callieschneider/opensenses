@@ -10,7 +10,8 @@ Every local sense works offline on your Mac with zero accounts, zero telemetry, 
 - **2-Channel Meeting Recorder (macOS 14.2+):** Captures your microphone and macOS system audio simultaneously via a Core Audio Process Tap (no virtual audio driver required), syncs WAV headers every two seconds for crash safety, and transcribes offline into timestamped Markdown (`Me` vs `Others`) with speaker-bleed echo filtering.
 - **Command Palette (Cmd+Space):** Multi-display panel with secondary-screen echoes, app launcher, System Settings panes, macOS actions, inline calculator and unit converter, local clipboard history (250 text entries + 30 images, secrets filtered), macOS Spotlight file search, `/sh` inline shell runner, `/meetings` and `/dictations` search, and screen snipping.
 - **Built-in Shared Ear & Zero-Training Wake Word (OFF by default):** When enabled, keeps one shared local ambient transcription stream open and broadcasts utterances over a `0600` Unix socket (`ear.sock`) with cooperative mic-focus tracking. Type any custom wake phrase in Settings (for example `hey computer` or `ok senses`); matched phonetically with zero ML training.
-- **Background MCP Server:** Exposes 15 zero-AI local Mac tools to Claude Desktop, Cursor, OpenCode, Claude Code, and other MCP clients over one token-gated `0600` Unix socket (`bridge.sock`) so connected agents share one warm speech model instead of duplicating RAM.
+- **Background MCP Server:** Exposes 19 zero-AI local Mac tools to Claude Desktop, Cursor, OpenCode, Claude Code, and other MCP clients over one token-gated `0600` Unix socket (`bridge.sock`) so connected agents share one warm speech model instead of duplicating RAM.
+- **Multi-Camera Agent Eyes (OFF by default):** Enable and name any attached macOS camera (built-in MacBook cam, USB webcams, Desk View, or Continuity Camera) with a global privacy switch. Agents discover enabled aliases with `list_cameras`, snap on demand with `capture_camera` (flashing the HUD pill + green camera LED, archiving every capture locally), and review past shots via `recent_camera_captures`. Bundled agent skill at `skills/opensenses/SKILL.md`.
 - **Optional BYOK AI:** Leave AI set to `None` to stay 100% offline. If you want inline Command Palette Q&A, Snip-and-Ask, Look-at-Screens, or context-aware dictionary disambiguation, add your own OpenRouter API key (stored encrypted in macOS Keychain via Electron `safeStorage`) or point at local Ollama / LM Studio.
 
 ## Requirements
@@ -85,6 +86,10 @@ Launch **OpenSenses.app**, open **Settings -> MCP Server**, and click **Copy MCP
 | `search_files` | macOS Spotlight (`mdfind`) file search (sensitive paths filtered) |
 | `manage_dictionary` | List, add/update, or remove custom dictation terms |
 | `ambient_ear_recent` | Recent utterances from the opt-in Shared Ear (empty when off) |
+| `camera_status` | Camera privacy switch, permission, and enabled source counts |
+| `list_cameras` | List user-enabled named webcams, notes, and live online state |
+| `capture_camera` | Capture a still JPEG from an enabled named camera (archived locally) |
+| `recent_camera_captures` | Browse the permanent local archive of camera snapshots |
 
 ## Shared Ear Socket Protocol
 
@@ -104,8 +109,9 @@ nc -U "$HOME/Library/Application Support/OpenSenses/ear.sock"
 
 ## Privacy & Permissions
 
-- Permissions are requested lazily only when you enable or trigger a sense: Microphone, Input Monitoring (Fn key), Accessibility (auto-paste), Screen Recording (Snip / `capture_screen`), and System Audio Recording (2-channel meetings).
-- Shared Ear and Wake Word default to **OFF**, so macOS's orange microphone indicator stays off until you explicitly opt in.
+- Permissions are requested lazily only when you enable or trigger a sense: Microphone, Camera (Agent Eyes), Input Monitoring (Fn key), Accessibility (auto-paste), Screen Recording (Snip / `capture_screen`), and System Audio Recording (2-channel meetings).
+- Shared Ear, Wake Word, and Cameras (Agent Eyes) default to **OFF**, so macOS's orange microphone and green camera indicators stay off until you explicitly opt in.
+- Agents can only see and capture webcams you explicitly enable and name in Settings; unplugged cameras fail cleanly and never silently fall back to another camera. Every snapshot flashes the HUD pill and is archived locally.
 - No audio, screenshots, clipboard entries, or transcripts leave your Mac unless you configure an optional cloud AI provider in Settings and invoke an AI action.
 - API keys are encrypted with macOS Keychain via Electron `safeStorage` and never written in plaintext.
 

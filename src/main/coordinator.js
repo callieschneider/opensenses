@@ -9,6 +9,7 @@ const { SecretStore } = require("./secrets");
 const { ModelManager } = require("./model-manager");
 const { readPermissions, requestPermission } = require("./permissions");
 const { wantsScreens, snipRegion, captureScreens } = require("./screen-capture");
+const { CameraManager } = require("./camera");
 const aiClient = require("./ai-client");
 const { SensesTray } = require("./tray");
 const { HudWindow } = require("./hud-window");
@@ -34,6 +35,7 @@ class Coordinator {
     this.models = null;
     this.dictionary = null;
     this.clipHistory = null;
+    this.camera = null;
     this.tray = null;
     this.hud = new HudWindow();
     this.palette = null;
@@ -114,6 +116,20 @@ class Coordinator {
     this.dictionary = new LocalDictionary(path.join(this.dataDir, "dictionary.json"));
     this.clipHistory = new ClipboardHistory(this.dataDir, clipboard, nativeImage);
     this.clipHistory.start();
+    this.camera = new CameraManager({
+      dataDir: this.dataDir,
+      getConfig: () => this.settings.camera,
+      appName: "OpenSenses",
+      onBeforeCapture: ({ alias, reason }) => {
+        const suffix = reason ? ` · ${reason}` : "";
+        this.hud.show("working", `Camera (${alias})${suffix}`);
+      },
+      onAfterCapture: ({ alias, reason, ok, error }) => {
+        const suffix = reason ? ` · ${reason}` : "";
+        if (ok) this.hud.show("", `Snapped camera (${alias})${suffix}`, 2200, () => this._showDictationHud());
+        else this.hud.show("", `Camera (${alias}) failed${error ? ` · ${String(error).slice(0, 72)}` : ""}`, 3000, () => this._showDictationHud());
+      },
+    });
 
     this._initWindows();
     this._initTray();
@@ -185,12 +201,22 @@ class Coordinator {
       },
       testAi: () => aiClient.testConnection({ aiConfig: this.settings.ai, apiKey: this.getApiKey() }),
       getMcpConfig: () => this.getMcpConfig(),
+      cameraList: () => this.camera.listForSettings(),
+      cameraPreview: (deviceId) => this.camera.previewDevice({ deviceId }),
+      cameraRecent: (limit) => this.camera.recentCaptures({ limit }),
       copyText: (text) => {
         clipboard.writeText(String(text || ""));
         return true;
       },
       openFolder: (which) => {
-        const target = which === "meetings" ? path.join(this.dataDir, "meetings") : which === "models" ? this.modelsDir : this.dataDir;
+        const target =
+          which === "meetings"
+            ? path.join(this.dataDir, "meetings")
+            : which === "captures"
+              ? this.camera.capturesDir()
+              : which === "models"
+                ? this.modelsDir
+                : this.dataDir;
         fs.mkdirSync(target, { recursive: true });
         return shell.openPath(target);
       },
@@ -206,6 +232,29 @@ class Coordinator {
       meetingStart: () => void this._request({ type: "meeting", action: "start" }).catch(() => null),
       meetingStop: () => void this._request({ type: "meeting", action: "stop" }).catch(() => null),
       toggleEar: (on) => this.updateSettings({ ear: { enabled: on }, ...(!on ? { wake: { enabled: false } } : {}) }),
+      toggleCamera: (on) => this.updateSettings({ camera: { enabled: on } }),
+      toggleCameraDevice: (cam, enabled) => {
+        const cur = Array.isArray(this.settings.camera?.sources) ? this.settings.camera.sources : [];
+        const byId = new Map(cur.map((s) => [s.deviceId, { ...s }]));
+        const existing = byId.get(cam.deviceId) || {
+          deviceId: cam.deviceId,
+          deviceName: cam.deviceName,
+          alias: cam.alias,
+          notes: cam.notes || "",
+          enabled: false,
+        };
+        byId.set(cam.deviceId, { ...existing, deviceName: cam.deviceName, enabled });
+        const patch = { camera: { sources: [...byId.values()] } };
+        if (!enabled && cam.isDefault) patch.camera.defaultSource = "";
+        this.updateSettings(patch);
+      },
+      refreshCameras: () => this._refreshTrayCameras(),
+      openCameraCaptures: () => {
+        if (!this.camera) return;
+        const dir = this.camera.capturesDir();
+        fs.mkdirSync(dir, { recursive: true });
+        void shell.openPath(dir);
+      },
       toggleWake: (on) => this.updateSettings({ wake: { enabled: on }, ...(on ? { ear: { enabled: true } } : {}) }),
       toggleDictationHud: (on) => this.updateSettings({ dictation: { hud: on } }),
       toggleHandsFree: (on) => this.updateSettings({ dictation: { handsFree: on } }),
@@ -220,6 +269,21 @@ class Coordinator {
     });
     this.tray.start();
     this._syncTrayMeta();
+    this._refreshTrayCameras();
+  }
+
+  _refreshTrayCameras() {
+    if (!this.camera || !this.tray) return;
+    void this.camera
+      .listForSettings()
+      .then((info) => {
+        this.tray?.updateMeta({
+          cameraEnabled: Boolean(info.enabled),
+          cameraCount: info.cameras.filter((c) => c.enabled).length,
+          cameraList: info.cameras,
+        });
+      })
+      .catch(() => {});
   }
 
   _syncTrayMeta() {
@@ -227,6 +291,8 @@ class Coordinator {
       hotkeys: this.settings.hotkeys,
       meetingActive: this.status.meeting?.state === "recording",
       earEnabled: Boolean(this.settings.ear.enabled),
+      cameraEnabled: Boolean(this.settings.camera?.enabled),
+      cameraCount: Array.isArray(this.settings.camera?.sources) ? this.settings.camera.sources.filter((s) => s.enabled).length : 0,
       wakeEnabled: Boolean(this.settings.wake.enabled),
       wakePhrase: this.settings.wake.phrase,
       dictationHud: this.settings.dictation.hud !== false,
@@ -234,6 +300,7 @@ class Coordinator {
       modelReady: this.models?.isInstalled() ?? false,
       mcpEnabled: Boolean(this.settings.mcp.enabled),
     });
+    this._refreshTrayCameras();
   }
 
   async _startBridge() {
@@ -277,6 +344,10 @@ class Coordinator {
           throw new Error(`Unsupported dictionary action: ${args.action}`);
         },
         ambientEarRecent: (limit) => this._request({ type: "ear-recent", limit }),
+        cameraStatus: () => this.camera.status(),
+        listCameras: () => this.camera.listEnabledForAgents(),
+        captureCamera: (opts) => this.camera.capture({ ...opts, caller: "mcp" }),
+        recentCameraCaptures: (opts) => this.camera.recentCaptures({ ...opts, forAgents: true }),
       },
     });
     await this.bridge.start();
@@ -554,6 +625,25 @@ class Coordinator {
     await this._askAiInPalette(`${question}\n\nDisplays: ${names}.`, { images: shots.map((s) => s.image) });
   }
 
+  async snapCamera(source = "") {
+    try {
+      const shot = await this.camera.capture({ source, reason: "Command Palette snap", caller: "palette" });
+      if (!this.isAiConfigured()) {
+        const img = nativeImage.createFromDataURL(shot.dataUrl);
+        if (!img.isEmpty()) clipboard.writeImage(img);
+        this.palette.hide();
+        this.hud.show("", `Saved & copied camera (${shot.alias})`, 3000);
+        return shot;
+      }
+      this.palette.open({ mode: "snip", image: shot.dataUrl });
+      return shot;
+    } catch (err) {
+      this.palette.hide();
+      this.hud.show("", err.message || "Camera capture failed", 4500);
+      return null;
+    }
+  }
+
   async _askAiInPalette(text, { images = [], turnId } = {}) {
     const mySession = this.palette.sessionId;
     const tid = turnId || `t-${Date.now()}`;
@@ -678,6 +768,13 @@ class Coordinator {
       await this.snip();
     } else if (id === "look") {
       await this.look();
+    } else if (id === "camera-snap") {
+      await this.snapCamera();
+    } else if (id === "camera-toggle") {
+      this.palette.hide();
+      const next = !this.settings.camera?.enabled;
+      this.updateSettings({ camera: { enabled: next } });
+      this.hud.show("", `Cameras (Agent Eyes) ${next ? "enabled" : "disabled"}`, 2200);
     } else if (id === "ear-toggle") {
       this.palette.hide();
       const next = !this.settings.ear.enabled;
@@ -711,15 +808,17 @@ class Coordinator {
   }
 
   async _fullState() {
-    const [permissions, daemonStatus] = await Promise.all([
+    const [permissions, daemonStatus, camera] = await Promise.all([
       readPermissions(),
       this._request({ type: "status" }, 5000).catch(() => null),
+      this.camera ? this.camera.status().catch(() => null) : Promise.resolve(null),
     ]);
     return {
       settings: this.settings,
       hotkeys: this.status.hotkeys,
       conflicts: this.status.conflicts,
       permissions,
+      camera,
       model: this.models.status(),
       daemon: daemonStatus,
       hasOpenrouterKey: this.secrets.has("openrouterApiKey"),

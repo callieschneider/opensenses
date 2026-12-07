@@ -22,6 +22,12 @@ const DEFAULTS = {
     enabled: false,
     phrase: "hey computer",
   },
+  camera: {
+    enabled: false,
+    defaultSource: "",
+    maxWidth: 1600,
+    sources: [],
+  },
   ai: {
     provider: "none", // "none" | "openrouter" | "local"
     openrouterModel: "google/gemini-2.5-flash",
@@ -115,10 +121,81 @@ function conflicts(hotkeys, takers = knownTakers()) {
   return out;
 }
 
+function slugifyCameraAlias(raw, fallback = "camera") {
+  const cleaned = String(raw || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  return cleaned || fallback;
+}
+
+function sanitizeCameraSources(list) {
+  if (!Array.isArray(list)) return [];
+  const seenIds = new Set();
+  const seenAliases = new Set();
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const deviceId = String(item.deviceId || "").trim().slice(0, 200);
+    if (!deviceId || seenIds.has(deviceId)) continue;
+    seenIds.add(deviceId);
+    const deviceName = String(item.deviceName || "Camera").trim().slice(0, 120) || "Camera";
+    let base = slugifyCameraAlias(item.alias || deviceName, "camera");
+    let alias = base;
+    let n = 2;
+    while (seenAliases.has(alias)) {
+      alias = `${base.slice(0, 28)}-${n++}`;
+    }
+    seenAliases.add(alias);
+    out.push({
+      alias,
+      deviceId,
+      deviceName,
+      notes: String(item.notes || "").trim().slice(0, 200),
+      enabled: Boolean(item.enabled),
+    });
+  }
+  return out;
+}
+
 function sanitizePatch(current, patch) {
   if (!patch || typeof patch !== "object") throw new Error("Invalid settings patch.");
+  const sanitizedSources = Array.isArray(patch.camera?.sources)
+    ? sanitizeCameraSources(patch.camera.sources)
+    : Array.isArray(current.camera?.sources)
+      ? current.camera.sources
+      : [];
+  let nextDefaultSource;
+  if (patch.camera && typeof patch.camera === "object") {
+    if (typeof patch.camera.defaultDeviceId === "string" && patch.camera.defaultDeviceId.trim()) {
+      const byDev = sanitizedSources.find((s) => s.deviceId === patch.camera.defaultDeviceId.trim() && s.enabled);
+      nextDefaultSource = byDev ? byDev.alias : "";
+    } else if (typeof patch.camera.defaultSource === "string") {
+      const want = patch.camera.defaultSource.trim() ? slugifyCameraAlias(patch.camera.defaultSource, "") : "";
+      nextDefaultSource = want && sanitizedSources.some((s) => s.alias === want && s.enabled) ? want : "";
+    } else if (Array.isArray(patch.camera.sources)) {
+      const curDef = current.camera?.defaultSource || "";
+      nextDefaultSource = curDef && sanitizedSources.some((s) => s.alias === curDef && s.enabled) ? curDef : "";
+    }
+  }
+  const cameraPatch =
+    patch.camera && typeof patch.camera === "object"
+      ? {
+          camera: {
+            ...(patch.camera.enabled !== undefined ? { enabled: Boolean(patch.camera.enabled) } : {}),
+            ...(nextDefaultSource !== undefined ? { defaultSource: nextDefaultSource } : {}),
+            ...(typeof patch.camera.maxWidth === "number"
+              ? { maxWidth: Math.max(400, Math.min(2400, Math.round(patch.camera.maxWidth))) }
+              : {}),
+            ...(Array.isArray(patch.camera.sources) ? { sources: sanitizedSources } : {}),
+          },
+        }
+      : {};
   const next = merge(current, {
     ...(patch.hotkeys && typeof patch.hotkeys === "object" ? { hotkeys: patch.hotkeys } : {}),
+    ...cameraPatch,
     ...(patch.dictation && typeof patch.dictation === "object"
       ? {
           dictation: {
@@ -179,4 +256,4 @@ function sanitizePatch(current, patch) {
   return next;
 }
 
-module.exports = { DEFAULTS, merge, load, save, normalize, knownTakers, conflicts, sanitizePatch };
+module.exports = { DEFAULTS, merge, load, save, normalize, knownTakers, conflicts, sanitizePatch, slugifyCameraAlias, sanitizeCameraSources };

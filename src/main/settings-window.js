@@ -31,6 +31,9 @@ class SettingsWindow {
     ipcMain.handle("settings:secret-set", (e, { key, value }) => (assertSender(e), this.handlers.setSecret(key, value)));
     ipcMain.handle("settings:ai-test", (e) => (assertSender(e), this.handlers.testAi()));
     ipcMain.handle("settings:mcp-config", (e) => (assertSender(e), this.handlers.getMcpConfig()));
+    ipcMain.handle("settings:camera-list", (e) => (assertSender(e), this.handlers.cameraList()));
+    ipcMain.handle("settings:camera-preview", (e, deviceId) => (assertSender(e), this.handlers.cameraPreview(deviceId)));
+    ipcMain.handle("settings:camera-recent", (e, limit) => (assertSender(e), this.handlers.cameraRecent(limit)));
     ipcMain.handle("settings:copy-text", (e, text) => (assertSender(e), this.handlers.copyText(text)));
     ipcMain.handle("settings:open-folder", (e, which) => (assertSender(e), this.handlers.openFolder(which)));
     ipcMain.on("settings:open-external", (e, url) => {

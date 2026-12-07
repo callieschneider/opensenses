@@ -252,6 +252,8 @@ const paste = (text) => runJson(["paste"], text);
 const trust = (prompt = false) => runJson(prompt ? ["trust", "--prompt"] : ["trust"]);
 const micStatus = () => runJson(["mic-status"]);
 const micRequest = () => runJson(["mic-request"], undefined, 65000);
+const cameraStatus = () => runJson(["camera-status"]);
+const cameraRequest = () => runJson(["camera-request"], undefined, 65000);
 const screenStatus = () => runJson(["screen-status"]);
 const screenRequest = () => runJson(["screen-request"]);
 const inputStatus = () => runJson(["input-status"]);
@@ -269,6 +271,37 @@ const displays = () =>
       }
     }),
   );
+const cameras = () =>
+  new Promise((resolve) =>
+    execFile(HELPER, ["cameras"], { encoding: "utf8", timeout: 5000 }, (_err, out) => {
+      try {
+        const parsed = JSON.parse(out);
+        resolve(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        resolve([]);
+      }
+    }),
+  );
+const cameraCapture = ({ deviceId, outPath, maxWidth = 1600, quality = 85, warmupMs = 650, timeoutMs = 12000 }) =>
+  runJson(
+    [
+      "camera-capture",
+      "--device",
+      String(deviceId || ""),
+      "--out",
+      String(outPath || ""),
+      "--max-width",
+      String(maxWidth),
+      "--quality",
+      String(quality),
+      "--warmup-ms",
+      String(warmupMs),
+      "--timeout-ms",
+      String(timeoutMs),
+    ],
+    undefined,
+    Math.max(15000, Number(timeoutMs || 12000) + 5000),
+  );
 
 module.exports = {
   HELPER,
@@ -280,6 +313,8 @@ module.exports = {
   trust,
   micStatus,
   micRequest,
+  cameraStatus,
+  cameraRequest,
   screenStatus,
   screenRequest,
   inputStatus,
@@ -288,4 +323,6 @@ module.exports = {
   systemAudioRequest,
   frontApp,
   displays,
+  cameras,
+  cameraCapture,
 };

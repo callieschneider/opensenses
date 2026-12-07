@@ -175,6 +175,48 @@ class BridgeServer {
         return jsonResult(h.manageDictionary(args));
       case "ambient_ear_recent":
         return jsonResult(await h.ambientEarRecent(clampInt(args.limit, 20, 1, 50)));
+      case "camera_status":
+        return jsonResult(await h.cameraStatus());
+      case "list_cameras":
+        return jsonResult(await h.listCameras());
+      case "capture_camera": {
+        const shot = await h.captureCamera({
+          source: typeof args.source === "string" ? args.source : "",
+          reason: typeof args.reason === "string" ? args.reason : "",
+          maxWidth: args.maxWidth != null ? clampInt(args.maxWidth, 1600, 400, 2400) : undefined,
+          warmupMs: args.warmupMs != null ? clampInt(args.warmupMs, 650, 0, 4000) : undefined,
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  alias: shot.alias,
+                  deviceName: shot.deviceName,
+                  notes: shot.notes,
+                  width: shot.width,
+                  height: shot.height,
+                  bytes: shot.bytes,
+                  capturedAt: shot.at,
+                  reason: shot.reason,
+                  path: shot.path,
+                },
+                null,
+                2,
+              ),
+            },
+            { type: "image", data: shot.base64, mimeType: shot.mimeType || "image/jpeg" },
+          ],
+        };
+      }
+      case "recent_camera_captures":
+        return jsonResult({
+          items: h.recentCameraCaptures({
+            source: typeof args.source === "string" ? args.source : "",
+            limit: clampInt(args.limit, 20, 1, 100),
+          }),
+        });
       default:
         return errorResult(`Unknown tool: ${name}`);
     }

@@ -3,6 +3,7 @@ const api = window.opensensesSettings;
 
 const PERM_SPECS = [
   { key: "mic", req: "mic", name: "Microphone", desc: "Required for offline dictation, Shared Ear, and meeting recording." },
+  { key: "camera", req: "camera", name: "Camera", desc: "Optional. Needed only for webcams you enable in Cameras (Agent Eyes)." },
   { key: "input", req: "input", name: "Input Monitoring", desc: "Required for the global Fn push-to-talk hotkey." },
   { key: "accessibility", req: "accessibility", name: "Accessibility", desc: "Required to auto-paste dictated text into the active app." },
   { key: "screen", req: "screen", name: "Screen Recording", desc: "Optional. Needed only for Snip, Look at Screens, and capture_screen MCP tool." },
@@ -11,11 +12,13 @@ const PERM_SPECS = [
 
 let state = null;
 let dictTerms = [];
+let cameraState = null;
 
 function selectTab(tab) {
-  const valid = ["setup", "general", "ear", "dictionary", "mcp", "ai"].includes(tab) ? tab : "setup";
+  const valid = ["setup", "general", "cameras", "ear", "dictionary", "mcp", "ai"].includes(tab) ? tab : "setup";
   document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === valid));
   document.querySelectorAll(".tab-panel").forEach((p) => (p.hidden = p.dataset.panel !== valid));
+  if (valid === "cameras") void loadCameras();
 }
 
 function fmtBytes(n) {
@@ -152,6 +155,189 @@ function renderDictionary() {
   }
 }
 
+function setCameraError(msg) {
+  const el = document.getElementById("cameraError");
+  if (!el) return;
+  const clean = String(msg || "").replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, "");
+  el.hidden = !clean;
+  el.textContent = clean;
+}
+
+async function saveCameraSources(nextSources, { defaultSource, defaultDeviceId } = {}) {
+  const patch = { camera: { sources: nextSources } };
+  if (typeof defaultDeviceId === "string" && defaultDeviceId) patch.camera.defaultDeviceId = defaultDeviceId;
+  else if (typeof defaultSource === "string") patch.camera.defaultSource = defaultSource;
+  await savePatch(patch);
+  await loadCameras();
+}
+
+function renderCameras() {
+  if (!cameraState) return;
+  document.getElementById("optCameraEnabled").checked = Boolean(cameraState.enabled);
+  const meta = document.getElementById("cameraMetaLine");
+  const permLabel = cameraState.permission === "granted" ? "Permission granted" : `Camera permission: ${cameraState.permission}`;
+  meta.textContent = `${permLabel} · Captures saved in ${cameraState.capturesDir}`;
+
+  const box = document.getElementById("cameraList");
+  box.textContent = "";
+  const list = cameraState.cameras || [];
+  if (!list.length) {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = "No cameras detected yet. Plug in a webcam or enable Continuity Camera, then click Refresh Cameras.";
+    box.append(p);
+    return;
+  }
+
+  const buildPayload = (overrideDeviceId, updater, forgetId = null) => {
+    const saved = Array.isArray(state?.settings?.camera?.sources) ? state.settings.camera.sources : [];
+    const byId = new Map(saved.map((s) => [s.deviceId, { ...s }]));
+    if (forgetId) {
+      byId.delete(forgetId);
+    } else if (overrideDeviceId) {
+      const uiCam = list.find((c) => c.deviceId === overrideDeviceId);
+      const cur = byId.get(overrideDeviceId) || {
+        deviceId: overrideDeviceId,
+        deviceName: uiCam?.deviceName || "Camera",
+        alias: uiCam?.alias || "camera",
+        notes: uiCam?.notes || "",
+        enabled: false,
+      };
+      byId.set(overrideDeviceId, updater(cur));
+    }
+    return [...byId.values()];
+  };
+
+  for (const cam of list) {
+    const row = document.createElement("div");
+    row.className = "cam-row";
+
+    const head = document.createElement("div");
+    head.className = "cam-head";
+    const title = document.createElement("div");
+    title.className = "cam-title";
+
+    const enableWrap = document.createElement("label");
+    enableWrap.className = "toggle";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = Boolean(cam.enabled);
+    cb.addEventListener("change", async () => {
+      setCameraError("");
+      const sources = buildPayload(cam.deviceId, (c) => ({ ...c, enabled: cb.checked }));
+      await saveCameraSources(sources, !cb.checked && cam.isDefault ? { defaultSource: "" } : {});
+    });
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = cam.deviceName;
+    nameSpan.style.fontWeight = "600";
+    enableWrap.append(cb, nameSpan);
+
+    const statusBadge = document.createElement("span");
+    statusBadge.className = "badge " + (cam.online ? "ok" : "warn");
+    statusBadge.textContent = cam.online ? `${cam.kind || "camera"} · online` : "offline";
+    title.append(enableWrap, statusBadge);
+
+    const actions = document.createElement("div");
+    actions.className = "row-actions";
+
+    const defBtn = document.createElement("button");
+    defBtn.type = "button";
+    defBtn.className = "btn" + (cam.isDefault ? " primary" : "");
+    defBtn.textContent = cam.isDefault ? "Default" : "Set Default";
+    defBtn.disabled = !cam.enabled || cam.isDefault;
+    defBtn.addEventListener("click", async () => {
+      setCameraError("");
+      await savePatch({ camera: { defaultDeviceId: cam.deviceId } });
+      await loadCameras();
+    });
+
+    const snapBtn = document.createElement("button");
+    snapBtn.type = "button";
+    snapBtn.className = "btn";
+    snapBtn.textContent = "Test Snap";
+    snapBtn.disabled = !cam.online;
+    snapBtn.addEventListener("click", async () => {
+      setCameraError("");
+      snapBtn.disabled = true;
+      snapBtn.textContent = "Snapping…";
+      try {
+        const res = await api.cameraPreview(cam.deviceId);
+        document.getElementById("cameraPreviewTitle").textContent = `${cam.alias} (${res.deviceName} · ${res.width}×${res.height})`;
+        document.getElementById("cameraPreviewImg").src = res.dataUrl;
+        document.getElementById("cameraPreviewCard").hidden = false;
+      } catch (err) {
+        setCameraError(err.message || "Preview failed.");
+      } finally {
+        snapBtn.disabled = !cam.online;
+        snapBtn.textContent = "Test Snap";
+      }
+    });
+
+    actions.append(defBtn, snapBtn);
+    if (!cam.online && cam.configured) {
+      const forgetBtn = document.createElement("button");
+      forgetBtn.type = "button";
+      forgetBtn.className = "btn danger";
+      forgetBtn.textContent = "Forget";
+      forgetBtn.addEventListener("click", async () => {
+        const sources = buildPayload(null, null, cam.deviceId);
+        await saveCameraSources(sources, cam.isDefault ? { defaultSource: "" } : {});
+      });
+      actions.append(forgetBtn);
+    }
+
+    head.append(title, actions);
+
+    const fields = document.createElement("div");
+    fields.className = "cam-fields";
+
+    const aliasLbl = document.createElement("label");
+    aliasLbl.textContent = "Agent alias";
+    const aliasInput = document.createElement("input");
+    aliasInput.type = "text";
+    aliasInput.value = cam.alias || "";
+    aliasInput.placeholder = "desk";
+    aliasLbl.append(aliasInput);
+
+    const notesLbl = document.createElement("label");
+    notesLbl.textContent = "What this camera points at (read by agents)";
+    const notesInput = document.createElement("input");
+    notesInput.type = "text";
+    notesInput.value = cam.notes || "";
+    notesInput.placeholder = "e.g. Overhead workbench cam or MacBook desk cam";
+    notesLbl.append(notesInput);
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn";
+    saveBtn.textContent = "Save";
+    const commitMeta = async () => {
+      setCameraError("");
+      const wasDefault = cam.isDefault;
+      const prevAlias = cam.alias;
+      const nextAlias = aliasInput.value.trim() || prevAlias;
+      const sources = buildPayload(cam.deviceId, (c) => ({ ...c, alias: nextAlias, notes: notesInput.value.trim() }));
+      await saveCameraSources(sources, wasDefault ? { defaultDeviceId: cam.deviceId } : {});
+    };
+    saveBtn.addEventListener("click", commitMeta);
+    aliasInput.addEventListener("change", commitMeta);
+    notesInput.addEventListener("change", commitMeta);
+
+    fields.append(aliasLbl, notesLbl, saveBtn);
+    row.append(head, fields);
+    box.append(row);
+  }
+}
+
+async function loadCameras() {
+  try {
+    cameraState = await api.cameraList();
+    renderCameras();
+  } catch (err) {
+    setCameraError(err.message || "Could not list cameras.");
+  }
+}
+
 function syncAiVisibility(provider) {
   document.getElementById("openrouterFields").hidden = provider !== "openrouter";
   document.getElementById("localAiFields").hidden = provider !== "local";
@@ -205,6 +391,16 @@ async function savePatch(patch) {
 }
 
 document.querySelectorAll("#nav button").forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.tab)));
+document.getElementById("openCapturesBtn").addEventListener("click", () => api.openFolder("captures"));
+document.getElementById("openCameraCapturesBtn").addEventListener("click", () => api.openFolder("captures"));
+document.getElementById("refreshCamerasBtn").addEventListener("click", () => void loadCameras());
+document.getElementById("closeCameraPreviewBtn").addEventListener("click", () => {
+  document.getElementById("cameraPreviewCard").hidden = true;
+});
+document.getElementById("optCameraEnabled").addEventListener("change", async (e) => {
+  await savePatch({ camera: { enabled: e.target.checked } });
+  await loadCameras();
+});
 document.getElementById("openMeetingsBtn").addEventListener("click", () => api.openFolder("meetings"));
 document.getElementById("openDataBtn").addEventListener("click", () => api.openFolder("data"));
 document.getElementById("openModelsDirBtn").addEventListener("click", () => api.openFolder("models"));
@@ -296,4 +492,5 @@ api.on("settings:tab", (tab) => selectTab(tab));
   dictTerms = terms;
   hydrate(st);
   renderDictionary();
+  void loadCameras();
 })();

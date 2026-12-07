@@ -161,6 +161,42 @@ const TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "camera_status",
+    description: "Check OpenSenses camera (Agent Eyes) privacy switch, macOS Camera permission, default camera alias, online count, and capture archive directory.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "list_cameras",
+    description: "List user-enabled named webcams (built-in, USB, Continuity Camera) configured in OpenSenses with their aliases, descriptions, and live online state.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "capture_camera",
+    description: "Capture a still JPEG photo from an enabled named webcam on this Mac. Saves every photo permanently to the local capture archive and returns both the saved file path and inline JPEG image. Requires Cameras to be enabled by the user.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: { type: "string", description: "Camera alias from list_cameras (e.g. 'desk', 'macbook'). Optional when a default or single camera is enabled." },
+        reason: { type: "string", description: "Short reason why you are looking (shown on the user's HUD pill and recorded in the capture log)." },
+        maxWidth: { type: "integer", minimum: 400, maximum: 2400, description: "Maximum image width in pixels (default 1600)." },
+        warmupMs: { type: "integer", minimum: 0, maximum: 4000, description: "Auto-exposure settle time in milliseconds before snapping (default 650)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "recent_camera_captures",
+    description: "List recent webcam snapshots saved to OpenSenses's permanent local capture log with timestamps, camera alias, reason, dimensions, and file paths.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: { type: "string", description: "Optional camera alias filter." },
+        limit: { type: "integer", minimum: 1, maximum: 100, description: "Max records to return (default 20)." },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function jsonResult(data) {

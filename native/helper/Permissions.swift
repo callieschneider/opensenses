@@ -14,6 +14,16 @@ func micStatusString() -> String {
     }
 }
 
+func cameraStatusString() -> String {
+    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    case .authorized: return "granted"
+    case .denied: return "denied"
+    case .restricted: return "restricted"
+    case .notDetermined: return "not-asked"
+    @unknown default: return "unknown"
+    }
+}
+
 // Core Audio process-tap system audio permission (kTCCServiceAudioCapture).
 private typealias TCCPreflightFn = @convention(c) (CFString, CFDictionary?) -> CInt
 private typealias TCCRequestFn = @convention(c) (CFString, CFDictionary?, @escaping @convention(block) (Bool) -> Void) -> Void

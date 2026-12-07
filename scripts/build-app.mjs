@@ -71,6 +71,7 @@ const [outDir] = await packager({
     LSUIElement: true,
     LSMinimumSystemVersion: "14.2",
     NSMicrophoneUsageDescription: "OpenSenses uses your microphone for offline dictation, optional Shared Ear, and meeting recording.",
+    NSCameraUsageDescription: "OpenSenses uses cameras you explicitly enable when you or a local agent requests a snapshot.",
     NSAudioCaptureUsageDescription: "OpenSenses captures macOS system audio when you start a 2-channel meeting recording.",
     NSAppleEventsUsageDescription: "OpenSenses runs optional macOS actions from the Command Palette such as toggling Dark Mode or opening Terminal.",
   },

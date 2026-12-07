@@ -1,6 +1,7 @@
 // opensenses-helper: native macOS helper binary for OpenSenses.
 // Subcommands:
 //   mic | mic-status | mic-request
+//   camera-status | camera-request | cameras | camera-capture --device <id> --out <path>
 //   screen-status | screen-request | input-status | input-request
 //   system-audio-status | system-audio-request | trust [--prompt]
 //   hotkeys '<json>' | paste | paster | displays | frontapp
@@ -61,6 +62,17 @@ case "mic-request":
     AVCaptureDevice.requestAccess(for: .audio) { _ in sema.signal() }
     _ = sema.wait(timeout: .now() + 60)
     emit(["mic": micStatusString()])
+case "camera-status":
+    emit(["camera": cameraStatusString()])
+case "camera-request":
+    let sema = DispatchSemaphore(value: 0)
+    AVCaptureDevice.requestAccess(for: .video) { _ in sema.signal() }
+    _ = sema.wait(timeout: .now() + 60)
+    emit(["camera": cameraStatusString()])
+case "cameras":
+    runCameras()
+case "camera-capture":
+    runCameraCapture(Array(args.dropFirst(2)))
 case "screen-status":
     emit(["granted": CGPreflightScreenCaptureAccess()])
 case "screen-request":

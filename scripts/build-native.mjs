@@ -47,6 +47,11 @@ compileBinary("opensenses-helper", path.join(root, "native/helper"), [
   "AppKit",
   "ApplicationServices",
   "Carbon",
+  "CoreImage",
+  "CoreMedia",
+  "CoreVideo",
+  "ImageIO",
+  "UniformTypeIdentifiers",
 ]);
 
 compileBinary("opensenses-recorder", path.join(root, "native/recorder"), [

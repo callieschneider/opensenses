@@ -18,8 +18,10 @@ const SENSES = [
   { id: "meeting-stop", name: "Stop meeting recording", subtitle: "Saves recording and transcribes offline", keywords: "stop meeting recording end" },
   { id: "snip", name: "Snip screen", subtitle: "Capture a screen region (and ask AI if configured)", keywords: "snip screenshot capture region select" },
   { id: "look", name: "Look at my screens", subtitle: "Capture every display and ask AI", keywords: "look screens sight see display monitor" },
+  { id: "camera-snap", name: "Snap from camera", subtitle: "Take a photo with your enabled Agent Eyes camera", keywords: "camera webcam photo snap agent eyes look picture" },
+  { id: "camera-toggle", name: "Toggle Cameras (Agent Eyes)", subtitle: "Allow or block webcam snapshots for local agents", keywords: "camera webcam agent eyes privacy toggle enable disable" },
   { id: "ear-toggle", name: "Toggle Shared Ear", subtitle: "Start or stop ambient transcription + wake word", keywords: "ear ambient wake word listen room" },
-  { id: "settings", name: "OpenSenses Settings", subtitle: "Permissions, models, dictionary, MCP, optional AI", keywords: "settings preferences hotkeys wake word dictionary mcp api key" },
+  { id: "settings", name: "OpenSenses Settings", subtitle: "Permissions, models, cameras, dictionary, MCP, optional AI", keywords: "settings preferences hotkeys wake word cameras dictionary mcp api key" },
 ];
 
 function scoreName(q, name, keywords = "") {

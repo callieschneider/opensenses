@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
 <title>OpenSenses Settings</title>
 <link rel="stylesheet" href="settings.css">
 </head>
@@ -19,12 +19,14 @@
     <nav class="nav" id="nav">
       <button type="button" data-tab="setup" class="active">Setup &amp; Permissions</button>
       <button type="button" data-tab="general">Hotkeys &amp; Dictation</button>
+      <button type="button" data-tab="cameras">Cameras (Agent Eyes)</button>
       <button type="button" data-tab="ear">Shared Ear &amp; Wake Word</button>
       <button type="button" data-tab="dictionary">Custom Dictionary</button>
       <button type="button" data-tab="mcp">MCP Server</button>
       <button type="button" data-tab="ai">Optional AI (BYOK)</button>
     </nav>
     <div class="sidebar-foot">
+      <button type="button" class="link-btn" id="openCapturesBtn">Camera Captures ↗</button>
       <button type="button" class="link-btn" id="openMeetingsBtn">Meetings Folder ↗</button>
       <button type="button" class="link-btn" id="openDataBtn">Data Folder ↗</button>
     </div>
@@ -86,6 +88,35 @@
         <label class="toggle"><input type="checkbox" id="optHandsFree"><span>Double-tap Fn to latch hands-free recording</span></label>
         <label class="toggle"><input type="checkbox" id="optHud"><span>Show top-center dictation status pill</span></label>
         <label class="toggle"><input type="checkbox" id="optDock"><span>Show OpenSenses in the macOS Dock</span></label>
+      </div>
+    </section>
+
+    <section class="tab-panel" data-panel="cameras" hidden>
+      <h1>Cameras (Agent Eyes)</h1>
+      <p class="lead">Let local MCP agents take on-demand snapshots from webcams you explicitly enable and name (built-in MacBook cam, USB webcams, Desk View, or Continuity Camera). Off by default; every snapshot flashes the HUD and is archived locally as a visual record.</p>
+
+      <div class="card">
+        <div class="card-head">
+          <label class="toggle">
+            <input type="checkbox" id="optCameraEnabled">
+            <span>Allow agents to capture from enabled cameras (global privacy switch)</span>
+          </label>
+          <div class="row-actions">
+            <button type="button" class="btn" id="refreshCamerasBtn">Refresh Cameras</button>
+            <button type="button" class="btn" id="openCameraCapturesBtn">Open Captures</button>
+          </div>
+        </div>
+        <div class="muted small" id="cameraMetaLine"></div>
+        <div class="err-line" id="cameraError" hidden></div>
+        <div class="cam-list" id="cameraList"></div>
+      </div>
+
+      <div class="card" id="cameraPreviewCard" hidden>
+        <div class="card-head">
+          <h2 id="cameraPreviewTitle">Preview</h2>
+          <button type="button" class="btn" id="closeCameraPreviewBtn">Close</button>
+        </div>
+        <img class="cam-preview-img" id="cameraPreviewImg" alt="Camera preview">
       </div>
     </section>
 

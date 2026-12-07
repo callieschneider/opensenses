@@ -4,6 +4,7 @@ const native = require("../daemon/native");
 
 const PRIVACY_URLS = {
   mic: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+  camera: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
   accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
   screen: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
   input: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
@@ -11,8 +12,9 @@ const PRIVACY_URLS = {
 };
 
 async function readPermissions() {
-  const [micRes, trustRes, screenRes, inputRes, sysAudioRes] = await Promise.all([
+  const [micRes, camRes, trustRes, screenRes, inputRes, sysAudioRes] = await Promise.all([
     native.micStatus().catch(() => ({ mic: "unknown" })),
+    native.cameraStatus().catch(() => ({ camera: "unknown" })),
     native.trust(false).catch(() => ({ trusted: false })),
     native.screenStatus().catch(() => ({ granted: false })),
     native.inputStatus().catch(() => ({ granted: false })),
@@ -20,6 +22,7 @@ async function readPermissions() {
   ]);
   return {
     mic: micRes?.mic || "unknown",
+    camera: camRes?.camera || "unknown",
     accessibility: Boolean(trustRes?.trusted),
     screen: Boolean(screenRes?.granted),
     input: Boolean(inputRes?.granted),
@@ -32,6 +35,10 @@ async function requestPermission(kind) {
     const cur = await native.micStatus().catch(() => ({ mic: "unknown" }));
     if (cur?.mic === "not-asked") await native.micRequest().catch(() => null);
     else if (cur?.mic !== "granted") await shell.openExternal(PRIVACY_URLS.mic);
+  } else if (kind === "camera") {
+    const cur = await native.cameraStatus().catch(() => ({ camera: "unknown" }));
+    if (cur?.camera === "not-asked") await native.cameraRequest().catch(() => null);
+    else if (cur?.camera !== "granted") await shell.openExternal(PRIVACY_URLS.camera);
   } else if (kind === "accessibility") {
     await native.trust(true).catch(() => null);
     await shell.openExternal(PRIVACY_URLS.accessibility);

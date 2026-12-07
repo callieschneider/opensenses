@@ -82,6 +82,10 @@ test("mcp: full stdio handshake, tool listing, tool calls, image content, and to
         throw new Error("bad action");
       },
       ambientEarRecent: async () => ({ enabled: false, items: [] }),
+      cameraStatus: async () => ({ enabled: true, privacyBlocked: false, permission: "granted", defaultSource: "desk", configuredCount: 1, enabledCount: 1, onlineCount: 1, capturesDir: path.join(dir, "captures/camera"), cameras: [{ alias: "desk", deviceName: "USB Cam", online: true, isDefault: true }] }),
+      listCameras: async () => ({ enabled: true, privacyBlocked: false, permission: "granted", defaultSource: "desk", cameras: [{ alias: "desk", deviceName: "USB Cam", notes: "Workbench", online: true, isDefault: true }] }),
+      captureCamera: async ({ source, reason }) => ({ alias: source || "desk", deviceName: "USB Cam", notes: "Workbench", width: 1280, height: 720, bytes: 3, at: "2026-12-07T13:30:00Z", reason: reason || "", path: path.join(dir, "captures/camera/2026-12-07/snap-desk.jpg"), base64: "AQID", mimeType: "image/jpeg" }),
+      recentCameraCaptures: () => [{ at: "2026-12-07T13:30:00Z", alias: "desk", reason: "Inspect board", width: 1280, height: 720, bytes: 3, path: path.join(dir, "captures/camera/2026-12-07/snap-desk.jpg"), exists: true }],
     },
   });
   await bridge.start();
@@ -136,6 +140,23 @@ test("mcp: full stdio handshake, tool listing, tool calls, image content, and to
 
     const appInfo = await mcp.call("tools/call", { name: "get_frontmost_app", arguments: {} });
     assert.equal(JSON.parse(appInfo.result.content[0].text).name, "Terminal");
+
+    const camStatus = await mcp.call("tools/call", { name: "camera_status", arguments: {} });
+    assert.equal(JSON.parse(camStatus.result.content[0].text).onlineCount, 1);
+
+    const camList = await mcp.call("tools/call", { name: "list_cameras", arguments: {} });
+    assert.equal(JSON.parse(camList.result.content[0].text).cameras[0].alias, "desk");
+
+    const camShot = await mcp.call("tools/call", { name: "capture_camera", arguments: { source: "desk", reason: "Inspect board" } });
+    const camMeta = JSON.parse(camShot.result.content[0].text);
+    assert.equal(camMeta.alias, "desk");
+    assert.match(camMeta.path, /snap-desk\.jpg$/);
+    assert.equal(camShot.result.content[1].type, "image");
+    assert.equal(camShot.result.content[1].mimeType, "image/jpeg");
+    assert.equal(camShot.result.content[1].data, "AQID");
+
+    const camRecent = await mcp.call("tools/call", { name: "recent_camera_captures", arguments: { source: "desk", limit: 5 } });
+    assert.equal(JSON.parse(camRecent.result.content[0].text).items.length, 1);
 
     // Verify large multi-byte UTF-8 payloads (>64 KiB) survive socket chunk boundaries without U+FFFD corruption.
     const bigEmoji = "héllo — 日本語 🎯 ".repeat(5000);

@@ -354,3 +354,169 @@ test("shared-ear: Unix socket broadcasts utterances and focus state cleanly", as
   assert.equal(utt.text, "Hey computer check status");
   assert.deepEqual(utt.focus, ["editor-voice"]);
 });
+
+test("camera: config sanitization, privacy gate, allowlist isolation, offline guard, permanent archive, and serialization", async () => {
+  const { CameraManager } = require("../src/main/camera");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensenses-cam-"));
+
+  // Palette exposes Agent Eyes commands
+  assert.ok(engine.instant("agent eyes").some((i) => i.type === "sense" && i.arg === "camera-snap"));
+  assert.ok(engine.instant("toggle cameras").some((i) => i.type === "sense" && i.arg === "camera-toggle"));
+
+  // Config sanitization slugs and deduplicates aliases
+  let settings = config.sanitizePatch(config.DEFAULTS, {
+    camera: {
+      enabled: false,
+      defaultSource: "Desk Top!",
+      maxWidth: 1200,
+      sources: [
+        { alias: "Desk Top!", deviceId: "usb-1", deviceName: "USB 4K", notes: "Workbench", enabled: true },
+        { alias: "Desk Top!", deviceId: "usb-2", deviceName: "Second Cam", notes: "Side angle", enabled: true },
+        { alias: "Hidden Cam", deviceId: "mac-1", deviceName: "MacBook Pro Camera", notes: "", enabled: false },
+      ],
+    },
+  });
+  assert.equal(settings.camera.sources.length, 3);
+  assert.deepEqual(
+    settings.camera.sources.map((s) => s.alias),
+    ["desk-top", "desk-top-2", "hidden-cam"],
+  );
+  assert.equal(settings.camera.defaultSource, "desk-top");
+
+  let permission = "granted";
+  let hardware = [
+    { id: "usb-1", name: "USB 4K", kind: "external", connected: true, suspended: false },
+    { id: "mac-1", name: "MacBook Pro Camera", kind: "built-in", connected: true, suspended: false },
+    { id: "secret-unlisted", name: "Unlisted Continuity Cam", kind: "continuity", connected: true, suspended: false },
+  ];
+  let activeCalls = 0;
+  let maxConcurrent = 0;
+  const fakeNative = {
+    cameras: async () => hardware,
+    cameraStatus: async () => ({ camera: permission }),
+    cameraCapture: async ({ deviceId, outPath }) => {
+      activeCalls++;
+      maxConcurrent = Math.max(maxConcurrent, activeCalls);
+      await new Promise((r) => setTimeout(r, 25));
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+      activeCalls--;
+      return { ok: true, path: outPath, deviceId, deviceName: "USB 4K", width: 1200, height: 675, bytes: 6, frames: 5, elapsedMs: 25 };
+    },
+  };
+
+  const hudEvents = [];
+  const mgr = new CameraManager({
+    dataDir: dir,
+    getConfig: () => settings.camera,
+    nativeApi: fakeNative,
+    onBeforeCapture: (e) => hudEvents.push(["before", e.alias, e.reason]),
+    onAfterCapture: (e) => hudEvents.push(["after", e.alias, e.reason]),
+  });
+
+  // 1. Agents never see unlisted or disabled hardware cameras
+  const agentList = await mgr.listEnabledForAgents();
+  assert.equal(agentList.privacyBlocked, true);
+  assert.deepEqual(
+    agentList.cameras.map((c) => [c.alias, c.online]),
+    [
+      ["desk-top", true],
+      ["desk-top-2", false],
+    ],
+  );
+
+  // 2. Global privacy switch OFF blocks agent capture, while Settings previewDevice still works without polluting log
+  await assert.rejects(() => mgr.capture({ source: "desk-top" }), /turned off/i);
+  const preview = await mgr.previewDevice({ deviceId: "usb-1" });
+  assert.match(preview.dataUrl, /^data:image\/jpeg;base64,/);
+  assert.equal(mgr.recentCaptures().length, 0);
+
+  // 3. Flip global switch ON -> permission denied blocks cleanly
+  settings = config.sanitizePatch(settings, { camera: { enabled: true } });
+  permission = "denied";
+  await assert.rejects(() => mgr.capture({ source: "desk-top" }), /permission is denied/i);
+  permission = "granted";
+
+  // 4. Unlisted or disabled cameras cannot be captured even by raw deviceId
+  await assert.rejects(() => mgr.capture({ source: "secret-unlisted" }), /Unknown or disabled/i);
+  await assert.rejects(() => mgr.capture({ source: "hidden-cam" }), /Unknown or disabled/i);
+
+  // 5. Offline enabled camera errors cleanly and NEVER falls back to another camera
+  await assert.rejects(() => mgr.capture({ source: "desk-top-2" }), /offline or unplugged/i);
+
+  // 6. Concurrent captures on the same device serialize cleanly and archive permanently on disk
+  const [s1, s2] = await Promise.all([
+    mgr.capture({ reason: "Check solder joints" }),
+    mgr.capture({ source: "desk-top", reason: "Second angle" }),
+  ]);
+  assert.equal(maxConcurrent, 1, "concurrent captures on one device must serialize");
+  assert.ok(fs.existsSync(s1.path) && fs.existsSync(s2.path));
+  assert.equal(hudEvents.length, 6, "preview + 2 captures emit 6 HUD events");
+
+  const recent = mgr.recentCaptures({ source: "desk-top", limit: 10, forAgents: true });
+  assert.equal(recent.length, 2);
+  assert.equal(recent[0].reason, "Second angle");
+  assert.equal(recent[0].exists, true);
+
+  // 7. Regression checks: failed capture produces zero unhandledRejection and marks HUD ok=false;
+  //    turning privacy switch OFF mid-queue blocks the queued capture; rename collision keeps defaultDeviceId anchored;
+  //    recentCaptures(forAgents:true) hides records when Cameras are off.
+  let unhandled = 0;
+  const onUnhandled = () => unhandled++;
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const failingNative = {
+      ...fakeNative,
+      cameraCapture: async () => ({ ok: false, error: "sensor busy" }),
+    };
+    const afterFlags = [];
+    const failMgr = new CameraManager({
+      dataDir: dir,
+      getConfig: () => settings.camera,
+      nativeApi: failingNative,
+      onAfterCapture: (e) => afterFlags.push(e.ok),
+    });
+    await assert.rejects(() => failMgr.capture({ source: "desk-top" }), /sensor busy/);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(unhandled, 0, "failed capture inside lock must not emit unhandledRejection");
+    assert.deepEqual(afterFlags, [false]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+
+  // Turning privacy switch OFF while capture #1 is running must abort queued capture #2
+  let releaseFirst;
+  let calls = 0;
+  const slowNative = {
+    ...fakeNative,
+    cameraCapture: async ({ deviceId, outPath }) => {
+      calls++;
+      if (calls === 1) await new Promise((r) => (releaseFirst = r));
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+      return { ok: true, path: outPath, deviceId, deviceName: "USB 4K", width: 1200, height: 675, bytes: 4, frames: 4, elapsedMs: 10 };
+    },
+  };
+  const qMgr = new CameraManager({ dataDir: dir, getConfig: () => settings.camera, nativeApi: slowNative });
+  const q1 = qMgr.capture({ source: "desk-top", reason: "first" });
+  await new Promise((r) => setTimeout(r, 15));
+  const q2 = qMgr.capture({ source: "desk-top", reason: "queued" });
+  settings = config.sanitizePatch(settings, { camera: { enabled: false } });
+  releaseFirst();
+  await q1;
+  await assert.rejects(() => q2, /turned off/i);
+  assert.equal(calls, 1, "queued capture must not open camera after privacy switch turned off");
+  assert.equal(qMgr.recentCaptures({ forAgents: true }).length, 0, "agent history must stay hidden while Cameras are off");
+
+  // Rename collision with defaultDeviceId keeps default anchored to the same physical device
+  const renamed = config.sanitizePatch(settings, {
+    camera: {
+      sources: [
+        { alias: "bench", deviceId: "usb-2", deviceName: "Second Cam", notes: "", enabled: true },
+        { alias: "bench", deviceId: "usb-1", deviceName: "USB 4K", notes: "", enabled: true },
+      ],
+      defaultDeviceId: "usb-1",
+    },
+  });
+  assert.equal(renamed.camera.defaultSource, "bench-2");
+});
