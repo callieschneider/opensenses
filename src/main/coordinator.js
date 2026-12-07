@@ -48,6 +48,7 @@ class Coordinator {
     this.nextId = 1;
     this.pending = new Map();
     this._inputPermTimer = null;
+    this.earRecent = [];
     this.status = { hotkeys: {}, conflicts: {}, daemon: null, dictation: { state: "idle", queued: 0 }, meeting: { state: "idle" }, ear: { state: "off" }, log: [] };
   }
 
@@ -159,12 +160,19 @@ class Coordinator {
       onSweep: ({ cutoff, forceEphemeralAll }) => {
         if (forceEphemeralAll) {
           this.status.log = [];
+          this.earRecent = [];
           this.tray?.setHistory({ recent: [], failed: [] });
+          this.tray?.updateMeta({ earRecent: [] });
         } else if (typeof cutoff === "number") {
           this.status.log = this.status.log.filter((line) => {
             const ts = Date.parse(String(line).split(" ", 1)[0]);
             return Number.isFinite(ts) && ts >= cutoff;
           });
+          this.earRecent = this.earRecent.filter((u) => {
+            const ts = Date.parse(u?.at || "");
+            return Number.isFinite(ts) && ts >= cutoff;
+          });
+          this.tray?.updateMeta({ earRecent: this.earRecent });
         }
       },
       onLog: (line) => this.log(line),
@@ -268,18 +276,89 @@ class Coordinator {
         fs.mkdirSync(target, { recursive: true });
         return shell.openPath(target);
       },
+      openLog: (which) => this.openLogFile(which),
+      readLog: (which, lines) => this.readLogTail(which, lines),
+      earRecent: (limit) => this._request({ type: "ear-recent", limit: limit || 30 }, 5000).catch(() => ({ enabled: false, items: [] })),
+      earRestart: () => this._restartEar(),
+      revealApp: () => this.revealAppInFinder(),
+      restartApp: () => this.restartApp(),
+      onFocus: () => {
+        void this._refreshPermissions().then((perms) => {
+          this.settingsWin?.notify("settings:permissions-updated", perms);
+        });
+      },
     });
     this.settingsWin.bindIpc();
+  }
+
+  openLogFile(which) {
+    const file = which === "ear" ? path.join(this.dataDir, "ear.log") : path.join(this.dataDir, "opensenses.log");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (!fs.existsSync(file)) fs.writeFileSync(file, "");
+    return shell.openPath(file);
+  }
+
+  readLogTail(which, maxLines = 80) {
+    const file = which === "ear" ? path.join(this.dataDir, "ear.log") : path.join(this.dataDir, "opensenses.log");
+    try {
+      const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+      return { file, lines: lines.slice(-Math.max(10, Math.min(300, Number(maxLines) || 80))) };
+    } catch {
+      return { file, lines: [] };
+    }
+  }
+
+  revealAppInFinder() {
+    const exe = process.execPath;
+    const idx = exe.indexOf(".app/");
+    const bundle = idx > 0 ? exe.slice(0, idx + 4) : exe;
+    shell.showItemInFolder(bundle);
+    return bundle;
+  }
+
+  restartApp() {
+    app.relaunch();
+    app.quit();
+  }
+
+  async _restartEar() {
+    const res = await this._request({ type: "ear-restart" }, 15000).catch(() => null);
+    if (res) {
+      this.status.ear = { state: res.running ? "listening" : "off", ...res };
+      this._refreshTrayLive();
+    }
+    return res;
   }
 
   _initTray() {
     this.tray = new SensesTray({
       dictate: () => this.child?.postMessage({ type: "dictate", action: "toggle" }),
+      toggleDictation: (on) => this.updateSettings({ dictation: { enabled: on } }),
+      toggleDictationCleanup: (on) => this.updateSettings({ dictation: { cleanup: on } }),
       palette: () => this.palette.toggle(),
+      restoreClipboard: (item) => {
+        if (this.clipHistory?.restore(item)) this.hud.show("", "Copied to clipboard", 1500);
+      },
       snip: () => void this.snip(),
+      captureScreensClipboard: async () => {
+        const shots = await captureScreens(this.dataDir);
+        if (!shots.length) {
+          this.hud.show("", "Grant Screen Recording permission in Settings first", 4000);
+          return;
+        }
+        const img = nativeImage.createFromDataURL(shots[0].image);
+        if (!img.isEmpty()) clipboard.writeImage(img);
+        this.hud.show("", `Captured ${shots[0].name} to clipboard`, 2200);
+      },
       meetingStart: () => void this._request({ type: "meeting", action: "start" }).catch(() => null),
       meetingStop: () => void this._request({ type: "meeting", action: "stop" }).catch(() => null),
+      openMeeting: (id) => {
+        const md = path.join(this.dataDir, "meetings", id, "transcript.md");
+        const target = fs.existsSync(md) ? md : path.join(this.dataDir, "meetings", id);
+        void shell.openPath(target);
+      },
       toggleEar: (on) => this.updateSettings({ ear: { enabled: on }, ...(!on ? { wake: { enabled: false } } : {}) }),
+      restartEar: () => void this._restartEar(),
       toggleCamera: (on) => {
         this.updateSettings({ camera: { enabled: on } });
         if (on) {
@@ -303,16 +382,24 @@ class Coordinator {
         if (!enabled && cam.isDefault) patch.camera.defaultSource = "";
         this.updateSettings(patch);
       },
-      refreshCameras: () => this._refreshTrayCameras(),
+      snapCamera: () => void this.snapCamera({ caller: "tray", reason: "Menu bar snap" }),
+      refreshTray: () => this._refreshTrayLive(),
       openCameraCaptures: () => {
         if (!this.camera) return;
         const dir = this.camera.capturesDir();
         fs.mkdirSync(dir, { recursive: true });
         void shell.openPath(dir);
       },
+      openFolder: (which) => {
+        const target = which === "meetings" ? path.join(this.dataDir, "meetings") : this.dataDir;
+        fs.mkdirSync(target, { recursive: true });
+        void shell.openPath(target);
+      },
+      openLog: (which) => void this.openLogFile(which),
       toggleWake: (on) => this.updateSettings({ wake: { enabled: on }, ...(on ? { ear: { enabled: true } } : {}) }),
       toggleDictationHud: (on) => this.updateSettings({ dictation: { hud: on } }),
       toggleHandsFree: (on) => this.updateSettings({ dictation: { handsFree: on } }),
+      toggleMcp: (on) => this.updateSettings({ mcp: { enabled: on } }),
       retryDictation: (id) => void this._retryFailedDictation(id),
       clearFailedDictations: () => this.child?.postMessage({ type: "clear-failed-dictations" }),
       copied: (label) => this.hud.show("", label || "Copied to clipboard", 1500),
@@ -321,10 +408,30 @@ class Coordinator {
         this.hud.show("", "Copied MCP config to clipboard", 2000);
       },
       openSettings: (tab) => this.settingsWin.open(tab),
+      restartApp: () => this.restartApp(),
     });
     this.tray.start();
     this._syncTrayMeta();
+    this._refreshTrayLive();
+  }
+
+  _refreshTrayLive() {
+    if (!this.tray) return;
+    const meetingsRoot = path.join(this.dataDir, "meetings");
+    const recentMeetings = listMeetings(meetingsRoot, 6);
+    const recentClipboard = this.clipHistory ? this.clipHistory.search("", 6) : [];
+    this.tray.updateMeta({ recentMeetings, recentClipboard, hotkeyStatus: this.status.hotkeys });
     this._refreshTrayCameras();
+    if (this.child) {
+      void this._request({ type: "ear-recent", limit: 12 }, 3000)
+        .then((res) => {
+          if (res?.items) {
+            this.earRecent = res.items.slice(0, 12);
+            this.tray?.updateMeta({ earRecent: this.earRecent });
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   _refreshTrayCameras() {
@@ -344,8 +451,12 @@ class Coordinator {
   _syncTrayMeta() {
     this.tray?.updateMeta({
       hotkeys: this.settings.hotkeys,
+      hotkeyStatus: this.status.hotkeys,
+      dictationEnabled: Boolean(this.settings.dictation.enabled),
+      dictationCleanup: this.settings.dictation.cleanup !== false,
       meetingActive: this.status.meeting?.state === "recording",
       earEnabled: Boolean(this.settings.ear.enabled),
+      earStatus: this.status.ear,
       cameraEnabled: Boolean(this.settings.camera?.enabled),
       cameraCount: Array.isArray(this.settings.camera?.sources) ? this.settings.camera.sources.filter((s) => s.enabled).length : 0,
       wakeEnabled: Boolean(this.settings.wake.enabled),
@@ -500,22 +611,24 @@ class Coordinator {
     }
   }
 
-  // When Fn dictation is waiting on macOS Input Monitoring, poll lightly so granting the
-  // switch in System Settings re-arms opensenses-helper immediately without restarting the app.
+  // When Fn dictation is waiting on Accessibility (or Input Monitoring), poll lightly so
+  // granting the switch in System Settings re-arms opensenses-helper immediately without restart.
   _watchInputPermission() {
     if (this._inputPermTimer || this.quitting) return;
     this._inputPermTimer = setInterval(async () => {
-      if (this.quitting || this.status.hotkeys.dictate?.reason !== "input-monitoring") {
+      const reason = this.status.hotkeys.dictate?.reason;
+      if (this.quitting || (reason !== "accessibility" && reason !== "input-monitoring")) {
         this._stopInputPermWatch();
         return;
       }
-      const res = await native.inputStatus().catch(() => ({ granted: false }));
-      if (res?.granted) {
+      const perms = await readPermissions().catch(() => null);
+      if (perms?.accessibilityHelper || perms?.input) {
         this._stopInputPermWatch();
-        this.log("Input Monitoring granted; re-arming Fn dictation hotkey");
+        this.log("Accessibility/Input permission granted; re-arming Fn dictation hotkey");
         this.child?.postMessage({ type: "config", settings: this._daemonSettings(), dataDir: this.dataDir, modelsDir: this.modelsDir });
+        this.settingsWin?.notify("settings:permissions-updated", perms);
       }
-    }, 2500);
+    }, 2000);
     this._inputPermTimer.unref?.();
   }
 
@@ -585,11 +698,12 @@ class Coordinator {
       case "hotkey":
         this.status.hotkeys[msg.id] = { accelerator: msg.accelerator, ok: msg.ok, ...(msg.reason && msg.reason !== "ok" ? { reason: msg.reason } : {}) };
         this.log(`hotkey ${msg.id} ${msg.accelerator}: ${msg.ok ? "registered" : `not registered (${msg.reason || "failed"})`}`);
-        if (msg.id === "dictate" && !msg.ok && msg.reason === "input-monitoring") {
+        if (msg.id === "dictate" && !msg.ok && (msg.reason === "accessibility" || msg.reason === "input-monitoring")) {
           this._watchInputPermission();
         } else if (msg.id === "dictate" && msg.ok) {
           this._stopInputPermWatch();
         }
+        this.tray?.updateMeta({ hotkeyStatus: this.status.hotkeys });
         this.settingsWin?.notify("settings:hotkeys-updated", this.status.hotkeys);
         break;
       case "trigger":
@@ -622,6 +736,18 @@ class Coordinator {
           }
         } else if (msg.sense === "ear") {
           this.status.ear = { state: msg.state, ...(msg.status || {}) };
+          this.tray?.updateMeta({ earStatus: this.status.ear });
+          this.settingsWin?.notify("settings:ear-updated", this.status.ear);
+        }
+        break;
+      case "ear-utterance":
+        if (msg.entry?.text) {
+          this.earRecent = [msg.entry, ...this.earRecent].slice(0, 12);
+        }
+        if (msg.status) {
+          this.status.ear = { state: msg.status.running ? "listening" : "off", ...msg.status };
+          this.tray?.updateMeta({ earStatus: this.status.ear, earRecent: this.earRecent });
+          this.settingsWin?.notify("settings:ear-updated", this.status.ear);
         }
         break;
       case "clean-dictation":
@@ -731,9 +857,9 @@ class Coordinator {
     await this._askAiInPalette(`${question}\n\nDisplays: ${names}.`, { images: shots.map((s) => s.image) });
   }
 
-  async snapCamera(source = "") {
+  async snapCamera({ source = "", caller = "palette", reason = "Command Palette snap" } = {}) {
     try {
-      const shot = await this.camera.capture({ source, reason: "Command Palette snap", caller: "palette" });
+      const shot = await this.camera.capture({ source, reason, caller });
       if (!this.isAiConfigured()) {
         const img = nativeImage.createFromDataURL(shot.dataUrl);
         if (!img.isEmpty()) clipboard.writeImage(img);
@@ -893,7 +1019,8 @@ class Coordinator {
   }
 
   async _rearmIfInputGranted(perms) {
-    if (perms?.input && this.status.hotkeys.dictate && !this.status.hotkeys.dictate.ok && this.status.hotkeys.dictate.reason === "input-monitoring") {
+    const r = this.status.hotkeys.dictate?.reason;
+    if ((perms?.accessibilityHelper || perms?.input) && this.status.hotkeys.dictate && !this.status.hotkeys.dictate.ok && (r === "accessibility" || r === "input-monitoring")) {
       this._stopInputPermWatch();
       this.child?.postMessage({ type: "config", settings: this._daemonSettings(), dataDir: this.dataDir, modelsDir: this.modelsDir });
     }
@@ -908,7 +1035,7 @@ class Coordinator {
   async _requestPermission(kind) {
     const perms = await requestPermission(kind);
     await this._rearmIfInputGranted(perms);
-    if (kind === "input" && !perms.input && this.settings.hotkeys.dictate) {
+    if ((kind === "accessibility" || kind === "input") && !(perms.accessibility || perms.input) && this.settings.hotkeys.dictate) {
       this._watchInputPermission();
     }
     return perms;

@@ -313,7 +313,7 @@ test("shared-ear: Unix socket broadcasts utterances and focus state cleanly", as
   fakeWorker.ambientPush = () => {};
   const fakeMic = { start: async () => {}, stop: async () => new Int16Array(0), onData: null };
 
-  const ear = new SharedEar({ socketPath: sockPath, createMic: () => fakeMic, speechWorker: fakeWorker });
+  const ear = new SharedEar({ socketPath: sockPath, dataDir: dir, createMic: () => fakeMic, speechWorker: fakeWorker });
   await ear.start();
 
   const received = [];
@@ -353,6 +353,9 @@ test("shared-ear: Unix socket broadcasts utterances and focus state cleanly", as
   assert.ok(utt);
   assert.equal(utt.text, "Hey computer check status");
   assert.deepEqual(utt.focus, ["editor-voice"]);
+  assert.ok(fs.existsSync(path.join(dir, "ear.log")), "Shared Ear must persist human-readable ear.log");
+  assert.ok(fs.readFileSync(path.join(dir, "ear.log"), "utf8").includes("Hey computer check status"));
+  assert.ok(fs.existsSync(path.join(dir, "ear.jsonl")), "Shared Ear must persist structured ear.jsonl");
 });
 
 test("camera: config sanitization, privacy gate, allowlist isolation, offline guard, permanent archive, and serialization", async () => {

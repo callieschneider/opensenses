@@ -72,79 +72,108 @@ private func listenHotkeyCommands() {
     }
 }
 
-private func installFnTap(id: String) -> Bool {
+private func installFnTap(id: String) -> (Bool, String) {
     fnHotkeyId = id
+    let axTrusted = AXIsProcessTrusted()
+    let listenOk = CGPreflightListenEventAccess()
+    // CRITICAL macOS quirk: `.listenOnly` can return a non-nil "zombie" tap that
+    // silently receives ZERO events when Input Monitoring is not granted, even if
+    // Accessibility IS granted. Prefer `.defaultTap` under Accessibility (returning
+    // events unmodified via passUnretained), and only use `.listenOnly` when Input
+    // Monitoring is granted. Never create a zombie tap when neither is granted.
+    guard axTrusted || listenOk else {
+        return (false, "accessibility")
+    }
     let mask = CGEventMask((1 << CGEventType.flagsChanged.rawValue) | (1 << CGEventType.keyDown.rawValue))
-    guard let tap = CGEvent.tapCreate(
-        tap: .cgSessionEventTap,
-        place: .headInsertEventTap,
-        options: .listenOnly,
-        eventsOfInterest: mask,
-        callback: { _, type, event, _ in
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let t = fnTap { CGEvent.tapEnable(tap: t, enable: true) }
-                if let targetId = fnHotkeyId {
-                    emit(["event": "tap-reenabled", "id": targetId])
-                    let cur = CGEventSource.flagsState(.combinedSessionState).rawValue
-                    if (cur & 0x800000) == 0 {
-                        if fnPressed { emit(["event": "up", "id": targetId]) }
-                        fnPressed = false
-                        fnChordCancelled = false
-                    }
-                }
-                return Unmanaged.passUnretained(event)
-            }
-            if type == .keyDown {
-                if event.getIntegerValueField(.eventSourceUserData) == pasteEventUserData {
-                    return Unmanaged.passUnretained(event)
-                }
-                if fnPressed, let targetId = fnHotkeyId {
-                    let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
-                    let heldSec = CFAbsoluteTimeGetCurrent() - fnDownAt
-                    if keyCode == kVK_Escape || heldSec <= 0.5 {
-                        fnPressed = false
-                        fnChordCancelled = true
-                        emit(["event": "cancel", "id": targetId, "reason": keyCode == kVK_Escape ? "escape" : "key-chord"])
-                    }
-                }
-                return Unmanaged.passUnretained(event)
-            }
-            if type == .flagsChanged, let targetId = fnHotkeyId {
-                let f = event.flags.rawValue
-                let isFn = (f & 0x800000) != 0
-                let otherMods = (f & (0x40000 | 0x20000 | 0x80000 | 0x100000)) != 0
-                if !isFn {
+    let callback: CGEventTapCallBack = { _, type, event, _ in
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let t = fnTap { CGEvent.tapEnable(tap: t, enable: true) }
+            if let targetId = fnHotkeyId {
+                emit(["event": "tap-reenabled", "id": targetId])
+                let cur = CGEventSource.flagsState(.combinedSessionState).rawValue
+                if (cur & 0x800000) == 0 {
+                    if fnPressed { emit(["event": "up", "id": targetId]) }
+                    fnPressed = false
                     fnChordCancelled = false
-                    if fnPressed {
-                        fnPressed = false
-                        emit(["event": "up", "id": targetId])
-                    }
-                } else if otherMods {
-                    if fnPressed {
-                        let heldSec = CFAbsoluteTimeGetCurrent() - fnDownAt
-                        if heldSec <= 0.5 {
-                            fnPressed = false
-                            fnChordCancelled = true
-                            emit(["event": "cancel", "id": targetId, "reason": "modifier-chord"])
-                        }
-                    } else {
-                        fnChordCancelled = true
-                    }
-                } else if !fnPressed && !fnChordCancelled {
-                    fnPressed = true
-                    fnDownAt = CFAbsoluteTimeGetCurrent()
-                    emit(["event": "down", "id": targetId])
                 }
             }
             return Unmanaged.passUnretained(event)
-        },
-        userInfo: nil
-    ) else { return false }
+        }
+        if type == .keyDown {
+            if event.getIntegerValueField(.eventSourceUserData) == pasteEventUserData {
+                return Unmanaged.passUnretained(event)
+            }
+            if fnPressed, let targetId = fnHotkeyId {
+                let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
+                let heldSec = CFAbsoluteTimeGetCurrent() - fnDownAt
+                if keyCode == kVK_Escape || heldSec <= 0.5 {
+                    fnPressed = false
+                    fnChordCancelled = true
+                    emit(["event": "cancel", "id": targetId, "reason": keyCode == kVK_Escape ? "escape" : "key-chord"])
+                }
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        if type == .flagsChanged, let targetId = fnHotkeyId {
+            let f = event.flags.rawValue
+            let isFn = (f & 0x800000) != 0
+            let otherMods = (f & (0x40000 | 0x20000 | 0x80000 | 0x100000)) != 0
+            if !isFn {
+                fnChordCancelled = false
+                if fnPressed {
+                    fnPressed = false
+                    emit(["event": "up", "id": targetId])
+                }
+            } else if otherMods {
+                if fnPressed {
+                    let heldSec = CFAbsoluteTimeGetCurrent() - fnDownAt
+                    if heldSec <= 0.5 {
+                        fnPressed = false
+                        fnChordCancelled = true
+                        emit(["event": "cancel", "id": targetId, "reason": "modifier-chord"])
+                    }
+                } else {
+                    fnChordCancelled = true
+                }
+            } else if !fnPressed && !fnChordCancelled {
+                fnPressed = true
+                fnDownAt = CFAbsoluteTimeGetCurrent()
+                emit(["event": "down", "id": targetId])
+            }
+        }
+        return Unmanaged.passUnretained(event)
+    }
+
+    var created: CFMachPort? = nil
+    var mode = "none"
+    if axTrusted {
+        created = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: nil
+        )
+        if created != nil { mode = "accessibility" }
+    }
+    if created == nil && listenOk {
+        created = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .tailAppendEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: nil
+        )
+        if created != nil { mode = "input-monitoring" }
+    }
+    guard let tap = created else { return (false, "accessibility") }
     fnTap = tap
     let src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
     CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
     CGEvent.tapEnable(tap: tap, enable: true)
-    return true
+    return (true, mode)
 }
 
 func runHotkeys(_ json: String) {
@@ -183,8 +212,8 @@ func runHotkeys(_ json: String) {
         guard let id = item["id"], let accel = item["accelerator"] else { continue }
         let trimmed = accel.trimmingCharacters(in: .whitespaces).lowercased()
         if trimmed == "fn" || trimmed == "globe" {
-            let ok = installFnTap(id: id)
-            emit(["event": "registered", "id": id, "accelerator": accel, "ok": ok, "reason": ok ? "ok" : "input-monitoring"])
+            let (ok, mode) = installFnTap(id: id)
+            emit(["event": "registered", "id": id, "accelerator": accel, "ok": ok, "reason": ok ? "ok" : mode, "mode": mode])
             continue
         }
         guard let (code, mods) = parseAccelerator(accel) else {

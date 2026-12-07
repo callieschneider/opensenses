@@ -19,9 +19,10 @@ const MAX_CLIENT_BUFFER = 64 * 1024;
 const RESERVED_FOCUS = new Set(["opensenses", "opensenses-meeting"]);
 
 class SharedEar extends EventEmitter {
-  constructor({ socketPath, createMic, speechWorker }) {
+  constructor({ socketPath, dataDir = "", createMic, speechWorker }) {
     super();
     this.socketPath = socketPath;
+    this.dataDir = dataDir;
     this.createMic = createMic;
     this.speechWorker = speechWorker;
 
@@ -41,8 +42,33 @@ class SharedEar extends EventEmitter {
     this.lastText = "";
     this.lastTextAt = 0;
 
+    this._loadRecentFromDisk();
     this._onWorkerUtterance = (msg) => this._handleUtterance(msg);
     this.speechWorker?.on("ambient-utterance", this._onWorkerUtterance);
+  }
+
+  logFilePath() {
+    return this.dataDir ? path.join(this.dataDir, "ear.log") : "";
+  }
+
+  jsonlFilePath() {
+    return this.dataDir ? path.join(this.dataDir, "ear.jsonl") : "";
+  }
+
+  _loadRecentFromDisk() {
+    const file = this.jsonlFilePath();
+    if (!file || !fs.existsSync(file)) return;
+    try {
+      const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+      const out = [];
+      for (let i = lines.length - 1; i >= 0 && out.length < MAX_RECENT_UTTERANCES; i--) {
+        try {
+          const obj = JSON.parse(lines[i]);
+          if (obj?.text) out.push(obj);
+        } catch {}
+      }
+      this.recent = out;
+    } catch {}
   }
 
   startServer() {
@@ -241,9 +267,19 @@ class SharedEar extends EventEmitter {
     this.lastTextAt = now;
 
     const focus = [...this.focusHeld];
-    const entry = { type: "utterance", text: clean, focus, durationSec, at: new Date(now).toISOString() };
-    this.recent.unshift({ text: clean, focus, durationSec, at: entry.at });
+    const at = new Date(now).toISOString();
+    const entry = { type: "utterance", text: clean, focus, durationSec, at };
+    const record = { text: clean, focus, durationSec, at };
+    this.recent.unshift(record);
     if (this.recent.length > MAX_RECENT_UTTERANCES) this.recent.length = MAX_RECENT_UTTERANCES;
+    if (this.dataDir) {
+      try {
+        fs.mkdirSync(this.dataDir, { recursive: true });
+        fs.appendFileSync(this.jsonlFilePath(), JSON.stringify(record) + "\n");
+        const focusTag = focus.length ? ` [focus:${focus.join(",")}]` : "";
+        fs.appendFileSync(this.logFilePath(), `${at}${focusTag} ${clean.replace(/\s+/g, " ")}\n`);
+      } catch {}
+    }
     this._broadcast(entry);
     this.emit("utterance", entry);
   }
@@ -263,6 +299,10 @@ class SharedEar extends EventEmitter {
       this.lastText = "";
       this.lastTextAt = 0;
     }
+    if (this.dataDir) {
+      const { pruneEarFiles } = require("../main/retention");
+      pruneEarFiles(this.dataDir, cutoffMs);
+    }
     return before - this.recent.length;
   }
 
@@ -270,6 +310,7 @@ class SharedEar extends EventEmitter {
     return {
       running: this.running,
       socketPath: this.socketPath,
+      logFile: this.logFilePath(),
       subscribers: this.subscribers.size,
       focus: [...this.focusHeld],
       recentCount: this.recent.length,

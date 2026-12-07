@@ -11,6 +11,7 @@
   --warn: #e9b85c;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13.5px/1.5 -apple-system, "Inter", system-ui, sans-serif; }
 .shell { display: grid; grid-template-columns: 220px 1fr; height: 100vh; }
 .sidebar { background: var(--sidebar); border-right: 1px solid var(--line); padding: 42px 14px 16px; display: flex; flex-direction: column; gap: 18px; -webkit-app-region: drag; }
@@ -79,3 +80,18 @@ input:focus, select:focus { border-color: var(--accent); }
 .cam-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cam-fields { display: grid; grid-template-columns: 160px 1fr auto; gap: 8px; align-items: end; }
 .cam-preview-img { width: 100%; max-height: 360px; object-fit: contain; border-radius: 8px; background: #0b0d10; border: 1px solid var(--line); }
+.hk-list { display: flex; flex-direction: column; gap: 10px; }
+.hk-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; flex-wrap: wrap; }
+.hk-info { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 3px; }
+.hk-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.hk-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kbd-pill { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 7px; background: #0f1115; border: 1px solid var(--line); color: var(--text); min-width: 74px; text-align: center; }
+.kbd-pill.off { color: var(--muted); font-weight: 500; }
+.kbd-pill.recording { border-color: var(--accent); color: var(--accent); }
+.ear-feed { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto; }
+.ear-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 10px; background: var(--surface); border-radius: 8px; }
+.ear-text { font-size: 13px; color: var(--text); }
+.ear-time { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.dev-details { margin-top: 6px; }
+.dev-details summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.log-box { max-height: 280px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }

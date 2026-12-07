@@ -3,9 +3,8 @@ const api = window.opensensesSettings;
 
 const PERM_SPECS = [
   { key: "mic", req: "mic", name: "Microphone", desc: "Required for offline dictation, Shared Ear, and meeting recording." },
+  { key: "accessibility", req: "accessibility", name: "Accessibility", desc: "Required for the Fn push-to-talk hotkey and auto-pasting dictated text." },
   { key: "camera", req: "camera", name: "Camera", desc: "Optional. Needed only for webcams you enable in Cameras (Agent Eyes)." },
-  { key: "input", req: "input", name: "Input Monitoring", desc: "Required for the global Fn push-to-talk hotkey." },
-  { key: "accessibility", req: "accessibility", name: "Accessibility", desc: "Required to auto-paste dictated text into the active app." },
   { key: "screen", req: "screen", name: "Screen Recording", desc: "Optional. Needed only for Snip, Look at Screens, and capture_screen MCP tool." },
   { key: "systemAudio", req: "system-audio", name: "System Audio Recording", desc: "Optional. Needed only to capture remote voices during 2-channel meetings." },
 ];
@@ -13,12 +12,15 @@ const PERM_SPECS = [
 let state = null;
 let dictTerms = [];
 let cameraState = null;
+let recordingHotkeyId = null;
 
 function selectTab(tab) {
   const valid = ["setup", "general", "cameras", "ear", "dictionary", "retention", "mcp", "ai"].includes(tab) ? tab : "setup";
   document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === valid));
   document.querySelectorAll(".tab-panel").forEach((p) => (p.hidden = p.dataset.panel !== valid));
   if (valid === "cameras") void loadCameras();
+  if (valid === "ear") void loadEarFeed();
+  if (valid === "retention") void loadLiveLog();
 }
 
 function fmtBytes(n) {
@@ -354,7 +356,135 @@ function renderRetention(ret) {
   const c = ret.counts || {};
   const kb = c.logBytes ? `${(c.logBytes / 1024).toFixed(1)} KB` : "0 KB";
   document.getElementById("retentionStatsLine").textContent =
-    `Stored now: ${c.cameraCaptures || 0} camera snap(s) · ${c.dictations || 0} dictation(s) · ${c.clipboard || 0} clipboard item(s) · ${c.meetings || 0} meeting(s) · ${kb} app log`;
+    `Stored now: ${c.cameraCaptures || 0} camera snap(s) · ${c.dictations || 0} dictation(s) · ${c.earUtterances || 0} ear utterance(s) · ${c.clipboard || 0} clipboard item(s) · ${c.meetings || 0} meeting(s) · ${kb} app log`;
+}
+
+function fmtShortcutDisplay(accel) {
+  if (!accel) return "Disabled";
+  return String(accel)
+    .replace(/CommandOrControl|Command|Cmd/gi, "⌘")
+    .replace(/Option|Alt/gi, "⌥")
+    .replace(/Control|Ctrl/gi, "⌃")
+    .replace(/Shift/gi, "⇧")
+    .replace(/\+/g, "");
+}
+
+function keyEventToAccelerator(e) {
+  const ignore = new Set(["Meta", "Control", "Alt", "Shift", "CapsLock", "Dead", "Unidentified"]);
+  if (ignore.has(e.key)) return null;
+  if (e.key === "Escape") return "CANCEL";
+  const mods = [];
+  if (e.ctrlKey) mods.push("Control");
+  if (e.altKey) mods.push("Option");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Command");
+  let key = "";
+  const code = e.code || "";
+  if (code === "Space") key = "Space";
+  else if (/^Key([A-Z])$/.test(code)) key = code.slice(3);
+  else if (/^Digit([0-9])$/.test(code)) key = code.slice(5);
+  else if (/^F([1-9]|1[0-9])$/.test(code)) key = code;
+  else if (code === "Slash") key = "/";
+  else if (code === "Period") key = ".";
+  else if (code === "Comma") key = ",";
+  else if (code === "Semicolon") key = ";";
+  else if (code === "Enter") key = "Return";
+  else if (code === "Tab") key = "Tab";
+  if (!key) return null;
+  // Function keys F1-F19 can be standalone; letters/digits/space require at least one modifier.
+  if (!/^F\d+$/.test(key) && mods.length === 0) return null;
+  return [...mods, key].join("+");
+}
+
+function stopRecordingHotkey() {
+  recordingHotkeyId = null;
+  for (const [id, recId] of [
+    ["dictate", "hkDictateRec"],
+    ["palette", "hkPaletteRec"],
+    ["snip", "hkSnipRec"],
+  ]) {
+    const btn = document.getElementById(recId);
+    if (btn) btn.textContent = "Record";
+    const pill = document.getElementById(id === "dictate" ? "hkDictateKey" : id === "palette" ? "hkPaletteKey" : "hkSnipKey");
+    if (pill) pill.classList.remove("recording");
+  }
+  if (state) renderHotkeyStatuses(state.hotkeys, state.conflicts);
+}
+
+function startRecordingHotkey(id) {
+  if (recordingHotkeyId === id) {
+    stopRecordingHotkey();
+    return;
+  }
+  stopRecordingHotkey();
+  recordingHotkeyId = id;
+  const pillId = id === "dictate" ? "hkDictateKey" : id === "palette" ? "hkPaletteKey" : "hkSnipKey";
+  const recId = id === "dictate" ? "hkDictateRec" : id === "palette" ? "hkPaletteRec" : "hkSnipRec";
+  const pill = document.getElementById(pillId);
+  const btn = document.getElementById(recId);
+  if (pill) {
+    pill.textContent = "Press keys…";
+    pill.classList.remove("off");
+    pill.classList.add("recording");
+  }
+  if (btn) btn.textContent = "Cancel";
+  document.getElementById("hotkeyStatusLine").textContent = "Press your key combination now (e.g. ⌥Space or ⌘⇧2), or press Esc to cancel.";
+}
+
+function renderEarStatus(earInfo) {
+  const badge = document.getElementById("earStatusBadge");
+  const meta = document.getElementById("earMetaLine");
+  if (!badge || !meta) return;
+  const running = Boolean(earInfo?.running);
+  badge.textContent = running ? "Listening" : state?.settings?.ear?.enabled ? "Starting…" : "Off";
+  badge.className = "badge " + (running ? "ok" : "");
+  const focus = Array.isArray(earInfo?.focus) && earInfo.focus.length ? earInfo.focus.join(", ") : "none";
+  meta.textContent = running
+    ? `Listening · ${earInfo.recentCount || 0} recent utterance(s) · ${earInfo.subscribers || 0} subscriber(s) · mic focus: ${focus}`
+    : "Shared Ear is off. Enable it above to log ambient speech and run wake word detection.";
+}
+
+async function loadEarFeed() {
+  const box = document.getElementById("earFeed");
+  if (!box) return;
+  const res = await api.earRecent(30).catch(() => ({ items: [] }));
+  const items = Array.isArray(res?.items) ? res.items : [];
+  box.textContent = "";
+  if (!items.length) {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = "No Shared Ear utterances captured yet.";
+    box.append(p);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "ear-row";
+    const left = document.createElement("div");
+    const txt = document.createElement("div");
+    txt.className = "ear-text";
+    txt.textContent = item.text || "";
+    const ts = document.createElement("div");
+    ts.className = "ear-time";
+    ts.textContent = item.at ? new Date(item.at).toLocaleTimeString() : "";
+    left.append(txt, ts);
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn";
+    copyBtn.textContent = "Copy";
+    copyBtn.addEventListener("click", () => void api.copyText(item.text || ""));
+    row.append(left, copyBtn);
+    box.append(row);
+  }
+}
+
+async function loadLiveLog() {
+  const pre = document.getElementById("liveLogBox");
+  const sel = document.getElementById("logSourceSelect");
+  if (!pre || !sel) return;
+  const res = await api.readLog(sel.value, 100).catch(() => ({ lines: [] }));
+  pre.textContent = res?.lines?.length ? res.lines.join("\n") : "No log lines yet.";
+  pre.scrollTop = pre.scrollHeight;
 }
 
 function syncAiVisibility(provider) {
@@ -366,23 +496,32 @@ function syncAiVisibility(provider) {
 
 function renderHotkeyStatuses(hotkeys, conflicts) {
   const map = [
-    ["dictate", "hkDictateBadge"],
-    ["palette", "hkPaletteBadge"],
-    ["snip", "hkSnipBadge"],
+    ["dictate", "hkDictateBadge", "hkDictateKey"],
+    ["palette", "hkPaletteBadge", "hkPaletteKey"],
+    ["snip", "hkSnipBadge", "hkSnipKey"],
   ];
-  let needsInput = false;
-  for (const [id, badgeId] of map) {
+  let needsAx = false;
+  for (const [id, badgeId, keyId] of map) {
     const el = document.getElementById(badgeId);
+    const pill = document.getElementById(keyId);
+    const accel = state?.settings?.hotkeys?.[id] || "";
+    if (pill && recordingHotkeyId !== id) {
+      pill.textContent = fmtShortcutDisplay(accel);
+      pill.classList.toggle("off", !accel);
+    }
     if (!el) continue;
     const hk = hotkeys?.[id];
     if (hk?.ok) {
       el.textContent = "Active";
       el.className = "badge ok";
-    } else if (hk?.reason === "input-monitoring") {
-      needsInput = true;
-      el.textContent = "Needs Input Monitoring";
+    } else if (hk?.reason === "accessibility" || hk?.reason === "input-monitoring") {
+      needsAx = true;
+      el.textContent = "Needs Accessibility";
       el.className = "badge warn";
-    } else if (!hk || hk.reason === "off" || hk.reason === "dictation off" || !hk.accelerator) {
+    } else if (hk?.reason === "starting") {
+      el.textContent = "Starting…";
+      el.className = "badge";
+    } else if (!hk || hk.reason === "off" || hk.reason === "dictation off" || !accel) {
       el.textContent = hk?.reason === "dictation off" ? "Dictation Off" : "Off";
       el.className = "badge";
     } else {
@@ -391,13 +530,15 @@ function renderHotkeyStatuses(hotkeys, conflicts) {
     }
   }
   const banner = document.getElementById("hkPermBanner");
-  if (banner) banner.hidden = !needsInput;
-  const conflictEntries = Object.entries(conflicts || {});
-  document.getElementById("hotkeyStatusLine").textContent = conflictEntries.length
-    ? "Conflicts: " + conflictEntries.map(([k, v]) => `${k} (${v})`).join(", ")
-    : needsInput
-      ? "Grant Input Monitoring to activate Fn push-to-talk; OpenSenses will arm it automatically as soon as you toggle it on."
-      : "Leave a shortcut blank to disable it.";
+  if (banner) banner.hidden = !needsAx;
+  if (!recordingHotkeyId) {
+    const conflictEntries = Object.entries(conflicts || {});
+    document.getElementById("hotkeyStatusLine").textContent = conflictEntries.length
+      ? "Conflicts: " + conflictEntries.map(([k, v]) => `${k} (${v})`).join(", ")
+      : needsAx
+        ? "Grant Accessibility in System Settings to activate Fn push-to-talk and auto-paste. OpenSenses arms Fn automatically once toggled on."
+        : "Click Record to bind any shortcut, Use Fn for push-to-talk, or Off to disable.";
+  }
 }
 
 function hydrate(st) {
@@ -405,10 +546,6 @@ function hydrate(st) {
   const s = st.settings;
   renderModel(st.model);
   renderPermissions(st.permissions);
-
-  document.getElementById("hkDictate").value = s.hotkeys.dictate || "";
-  document.getElementById("hkPalette").value = s.hotkeys.palette || "";
-  document.getElementById("hkSnip").value = s.hotkeys.snip || "";
   renderHotkeyStatuses(st.hotkeys, st.conflicts);
 
   document.getElementById("optDictEnabled").checked = Boolean(s.dictation.enabled);
@@ -421,6 +558,7 @@ function hydrate(st) {
   document.getElementById("optWakeEnabled").checked = Boolean(s.wake.enabled);
   document.getElementById("wakePhrase").value = s.wake.phrase || "hey computer";
   document.getElementById("earSocketBox").textContent = `Shared Ear socket: ${st.mcp.earSocketPath}\nTest stream: nc -U "${st.mcp.earSocketPath}"`;
+  renderEarStatus(st.daemon?.ear);
 
   document.getElementById("optMcpEnabled").checked = Boolean(s.mcp.enabled);
   document.getElementById("mcpSocketMeta").textContent = `Bridge socket: ${st.mcp.socketPath} (auth token in ${st.mcp.tokenPath}, mode 0600)`;
@@ -459,35 +597,68 @@ document.getElementById("optCameraEnabled").addEventListener("change", async (e)
   await savePatch({ camera: { enabled: e.target.checked } });
   await loadCameras();
 });
+document.getElementById("openAppLogBtn").addEventListener("click", () => api.openLog("app"));
+document.getElementById("openEarLogSideBtn").addEventListener("click", () => api.openLog("ear"));
+document.getElementById("restartAppSideBtn").addEventListener("click", () => api.restartApp());
 document.getElementById("openMeetingsBtn").addEventListener("click", () => api.openFolder("meetings"));
 document.getElementById("openDataBtn").addEventListener("click", () => api.openFolder("data"));
 document.getElementById("openModelsDirBtn").addEventListener("click", () => api.openFolder("models"));
+document.getElementById("revealAppBtn").addEventListener("click", () => api.revealApp());
 document.getElementById("refreshPermsBtn").addEventListener("click", async () => renderPermissions(await api.refreshPermissions()));
 document.getElementById("downloadModelBtn").addEventListener("click", () => void api.downloadModel().catch(() => null));
 document.getElementById("cancelModelBtn").addEventListener("click", () => void api.cancelModelDownload());
 
-["hkDictate", "hkPalette", "hkSnip"].forEach((id) => {
-  document.getElementById(id).addEventListener("change", () =>
-    savePatch({
-      hotkeys: {
-        dictate: document.getElementById("hkDictate").value,
-        palette: document.getElementById("hkPalette").value,
-        snip: document.getElementById("hkSnip").value,
-      },
-    }),
-  );
-});
 document.getElementById("hkUseFnBtn").addEventListener("click", () => {
-  document.getElementById("hkDictate").value = "Fn";
+  stopRecordingHotkey();
   void savePatch({ hotkeys: { dictate: "Fn" }, dictation: { enabled: true } });
 });
+document.getElementById("hkDictateRec").addEventListener("click", () => startRecordingHotkey("dictate"));
+document.getElementById("hkPaletteRec").addEventListener("click", () => startRecordingHotkey("palette"));
+document.getElementById("hkSnipRec").addEventListener("click", () => startRecordingHotkey("snip"));
+document.getElementById("hkDictateClear").addEventListener("click", () => {
+  stopRecordingHotkey();
+  void savePatch({ hotkeys: { dictate: "" } });
+});
+document.getElementById("hkPaletteClear").addEventListener("click", () => {
+  stopRecordingHotkey();
+  void savePatch({ hotkeys: { palette: "" } });
+});
+document.getElementById("hkSnipClear").addEventListener("click", () => {
+  stopRecordingHotkey();
+  void savePatch({ hotkeys: { snip: "" } });
+});
 document.getElementById("hkDefaultsBtn").addEventListener("click", () => {
+  stopRecordingHotkey();
   void savePatch({ hotkeys: { dictate: "Fn", palette: "Command+Space", snip: "Command+Shift+2" }, dictation: { enabled: true } });
 });
-document.getElementById("hkGrantInputBtn").addEventListener("click", async () => {
-  const next = await api.requestPermission("input");
+document.getElementById("hkGrantAxBtn").addEventListener("click", async () => {
+  const next = await api.requestPermission("accessibility");
   renderPermissions(next);
 });
+document.getElementById("hkRevealAppBtn").addEventListener("click", () => api.revealApp());
+
+window.addEventListener("keydown", (e) => {
+  if (!recordingHotkeyId) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const accel = keyEventToAccelerator(e);
+  if (!accel) return;
+  const targetId = recordingHotkeyId;
+  stopRecordingHotkey();
+  if (accel === "CANCEL") return;
+  void savePatch({ hotkeys: { [targetId]: accel }, ...(targetId === "dictate" ? { dictation: { enabled: true } } : {}) });
+}, true);
+
+document.getElementById("earRestartBtn").addEventListener("click", async () => {
+  const st = await api.earRestart();
+  if (st) renderEarStatus(st);
+  void loadEarFeed();
+});
+document.getElementById("earOpenLogBtn").addEventListener("click", () => api.openLog("ear"));
+document.getElementById("earRefreshBtn").addEventListener("click", () => void loadEarFeed());
+document.getElementById("logSourceSelect").addEventListener("change", () => void loadLiveLog());
+document.getElementById("logRefreshBtn").addEventListener("click", () => void loadLiveLog());
+document.getElementById("logOpenFileBtn").addEventListener("click", () => api.openLog(document.getElementById("logSourceSelect").value));
 
 document.getElementById("optDictEnabled").addEventListener("change", (e) => savePatch({ dictation: { enabled: e.target.checked } }));
 document.getElementById("optDictCleanup").addEventListener("change", (e) => savePatch({ dictation: { cleanup: e.target.checked } }));
@@ -610,6 +781,14 @@ api.on("settings:tab", (tab) => selectTab(tab));
 api.on("settings:hotkeys-updated", (hotkeys) => {
   if (state) state.hotkeys = hotkeys;
   renderHotkeyStatuses(hotkeys, state?.conflicts);
+});
+api.on("settings:permissions-updated", (perms) => {
+  if (state) state.permissions = perms;
+  renderPermissions(perms);
+});
+api.on("settings:ear-updated", (earInfo) => {
+  renderEarStatus(earInfo);
+  void loadEarFeed();
 });
 
 (async () => {

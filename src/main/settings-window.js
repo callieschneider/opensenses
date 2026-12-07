@@ -37,6 +37,12 @@ class SettingsWindow {
     ipcMain.handle("settings:camera-recent", (e, limit) => (assertSender(e), this.handlers.cameraRecent(limit)));
     ipcMain.handle("settings:copy-text", (e, text) => (assertSender(e), this.handlers.copyText(text)));
     ipcMain.handle("settings:open-folder", (e, which) => (assertSender(e), this.handlers.openFolder(which)));
+    ipcMain.handle("settings:open-log", (e, which) => (assertSender(e), this.handlers.openLog(which)));
+    ipcMain.handle("settings:read-log", (e, { which, lines }) => (assertSender(e), this.handlers.readLog(which, lines)));
+    ipcMain.handle("settings:ear-recent", (e, limit) => (assertSender(e), this.handlers.earRecent(limit)));
+    ipcMain.handle("settings:ear-restart", (e) => (assertSender(e), this.handlers.earRestart()));
+    ipcMain.handle("settings:reveal-app", (e) => (assertSender(e), this.handlers.revealApp()));
+    ipcMain.handle("settings:restart-app", (e) => (assertSender(e), this.handlers.restartApp()));
     ipcMain.on("settings:open-external", (e, url) => {
       if (!this.win || this.win.isDestroyed() || e.sender !== this.win.webContents) return;
       if (typeof url === "string" && /^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -80,6 +86,9 @@ class SettingsWindow {
     w.once("ready-to-show", () => {
       w.show();
       w.focus();
+    });
+    w.on("focus", () => {
+      this.handlers.onFocus?.();
     });
     w.on("closed", () => {
       this.win = null;

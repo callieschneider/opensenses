@@ -346,12 +346,14 @@ function ensureEar() {
   const sockPath = process.env.OPENSENSES_EAR_SOCK || path.join(path.dirname(dataDir), "ear.sock");
   ear = new SharedEar({
     socketPath: sockPath,
+    dataDir,
     createMic: () => new native.Mic(),
     speechWorker,
   });
   ear.on("state", (state) => send({ type: "state", sense: "ear", state, status: ear.status() }));
   ear.on("error", (err) => log(`shared ear error: ${err.message}`));
   ear.on("utterance", (entry) => {
+    send({ type: "ear-utterance", entry, status: ear.status() });
     if (!settings?.wake?.enabled) return;
     if (dictation.state !== "idle") return;
     if (entry.focus.length > 0) return;
@@ -515,8 +517,17 @@ port?.on("message", async ({ data: msg }) => {
       break;
     }
     case "ear-recent":
-      send({ type: "reply", id: msg.id, result: { enabled: Boolean(ear?.running), items: ear ? ear.getRecent(msg.limit || 20) : [] } });
+      send({ type: "reply", id: msg.id, result: { enabled: Boolean(ear?.running), logFile: ear?.logFilePath?.() || "", items: ear ? ear.getRecent(msg.limit || 20) : [] } });
       break;
+    case "ear-restart": {
+      const inst = ensureEar();
+      await inst.stop().catch(() => null);
+      if (settings?.ear?.enabled || settings?.wake?.enabled) {
+        if (speech.parakeetDir()) await inst.start().catch(() => null);
+      }
+      send({ type: "reply", id: msg.id, result: inst.status() });
+      break;
+    }
     case "retention-prune": {
       const cutoff = Number(msg.cutoff);
       if (dataDir && Number.isFinite(cutoff)) {

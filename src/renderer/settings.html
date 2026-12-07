@@ -27,9 +27,12 @@
       <button type="button" data-tab="ai">Optional AI (BYOK)</button>
     </nav>
     <div class="sidebar-foot">
+      <button type="button" class="link-btn" id="openAppLogBtn">App Log ↗</button>
+      <button type="button" class="link-btn" id="openEarLogSideBtn">Shared Ear Log ↗</button>
       <button type="button" class="link-btn" id="openCapturesBtn">Camera Captures ↗</button>
       <button type="button" class="link-btn" id="openMeetingsBtn">Meetings Folder ↗</button>
       <button type="button" class="link-btn" id="openDataBtn">Data Folder ↗</button>
+      <button type="button" class="link-btn" id="restartAppSideBtn">Restart OpenSenses ↻</button>
     </div>
   </aside>
 
@@ -62,9 +65,12 @@
         <div class="card-head">
           <div>
             <h2>macOS Permissions</h2>
-            <p class="muted">Granted lazily per feature. macOS remembers these across signed releases.</p>
+            <p class="muted">Granted lazily per feature. Accessibility covers both Fn push-to-talk and auto-paste. If macOS does not list OpenSenses automatically, click Reveal App and add it with +.</p>
           </div>
-          <button type="button" class="btn" id="refreshPermsBtn">Refresh</button>
+          <div class="row-actions">
+            <button type="button" class="btn" id="revealAppBtn">Reveal App</button>
+            <button type="button" class="btn" id="refreshPermsBtn">Refresh</button>
+          </div>
         </div>
         <div class="perm-list" id="permList"></div>
       </div>
@@ -74,32 +80,54 @@
       <h1>Hotkeys &amp; Dictation</h1>
       <div class="card">
         <div class="card-head">
-          <h2>Global Shortcuts</h2>
-          <div class="row-actions">
-            <button type="button" class="btn" id="hkUseFnBtn">Use Fn for Dictate</button>
-            <button type="button" class="btn" id="hkDefaultsBtn">Restore Defaults</button>
+          <div>
+            <h2>Global Shortcuts</h2>
+            <p class="muted">Click Record to assign any key combo, or Use Fn for push-to-talk dictation.</p>
+          </div>
+          <button type="button" class="btn" id="hkDefaultsBtn">Restore Defaults</button>
+        </div>
+        <div class="hk-list">
+          <div class="hk-row">
+            <div class="hk-info">
+              <div class="hk-title"><strong>Dictate (hold or double-tap)</strong> <span class="badge" id="hkDictateBadge">Off</span></div>
+              <div class="muted small">Hold to talk, or double-tap for hands-free. Tip: set macOS Keyboard → "Press 🌐 key to" → Do Nothing.</div>
+            </div>
+            <div class="hk-controls">
+              <span class="kbd-pill" id="hkDictateKey">Disabled</span>
+              <button type="button" class="btn" id="hkUseFnBtn">Use Fn</button>
+              <button type="button" class="btn" id="hkDictateRec">Record</button>
+              <button type="button" class="btn" id="hkDictateClear">Off</button>
+            </div>
+          </div>
+          <div class="hk-row">
+            <div class="hk-info">
+              <div class="hk-title"><strong>Command Palette</strong> <span class="badge" id="hkPaletteBadge">Off</span></div>
+              <div class="muted small">Search apps, files, clipboard, meetings, and senses. To use ⌘Space, disable Spotlight's ⌘Space shortcut first.</div>
+            </div>
+            <div class="hk-controls">
+              <span class="kbd-pill" id="hkPaletteKey">Disabled</span>
+              <button type="button" class="btn" id="hkPaletteRec">Record</button>
+              <button type="button" class="btn" id="hkPaletteClear">Off</button>
+            </div>
+          </div>
+          <div class="hk-row">
+            <div class="hk-info">
+              <div class="hk-title"><strong>Snip Screen</strong> <span class="badge" id="hkSnipBadge">Off</span></div>
+              <div class="muted small">Drag over any screen region to copy or ask AI.</div>
+            </div>
+            <div class="hk-controls">
+              <span class="kbd-pill" id="hkSnipKey">Disabled</span>
+              <button type="button" class="btn" id="hkSnipRec">Record</button>
+              <button type="button" class="btn" id="hkSnipClear">Off</button>
+            </div>
           </div>
         </div>
-        <div class="field-grid">
-          <label>
-            <span>Dictate (hold or double-tap) <span class="badge" id="hkDictateBadge">Off</span></span>
-            <input type="text" id="hkDictate" placeholder="Off">
-          </label>
-          <label>
-            <span>Command Palette <span class="badge" id="hkPaletteBadge">Off</span></span>
-            <input type="text" id="hkPalette" placeholder="Off">
-          </label>
-          <label>
-            <span>Snip Screen <span class="badge" id="hkSnipBadge">Off</span></span>
-            <input type="text" id="hkSnip" placeholder="Off">
-          </label>
-        </div>
         <div class="row-actions" id="hkPermBanner" hidden>
-          <span class="err-line" id="hkPermMsg">Fn dictation needs Input Monitoring permission in macOS System Settings.</span>
-          <button type="button" class="btn primary" id="hkGrantInputBtn">Grant Input Monitoring</button>
+          <span class="err-line" id="hkPermMsg">Fn dictation needs Accessibility permission in macOS System Settings.</span>
+          <button type="button" class="btn primary" id="hkGrantAxBtn">Grant Accessibility</button>
+          <button type="button" class="btn" id="hkRevealAppBtn">Reveal App</button>
         </div>
         <div class="muted small" id="hotkeyStatusLine"></div>
-        <div class="muted small">Tip: for the Fn / Globe key, set macOS System Settings → Keyboard → "Press 🌐 key to" → Do Nothing so tapping Fn does not open Emoji.</div>
       </div>
 
       <div class="card">
@@ -143,9 +171,20 @@
 
     <section class="tab-panel" data-panel="ear" hidden>
       <h1>Shared Ear &amp; Custom Wake Word</h1>
-      <p class="lead">Shared Ear keeps one local Silero VAD + Parakeet ambient stream open and broadcasts utterances over a local Unix socket so multiple tools never compete for the microphone. Off by default so the macOS orange mic dot stays off unless opted in.</p>
+      <p class="lead">Shared Ear keeps one local Silero VAD + Parakeet ambient stream open, logs everything heard to <code>ear.log</code>, and broadcasts utterances over a local socket. Off by default so macOS's orange mic indicator stays off until opted in.</p>
 
       <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Status &amp; Controls</h2>
+            <p class="muted" id="earMetaLine">Checking Shared Ear…</p>
+          </div>
+          <div class="row-actions">
+            <span class="badge" id="earStatusBadge">Off</span>
+            <button type="button" class="btn" id="earRestartBtn">Restart Ear</button>
+            <button type="button" class="btn" id="earOpenLogBtn">Open ear.log</button>
+          </div>
+        </div>
         <label class="toggle"><input type="checkbox" id="optEarEnabled"><span>Enable Shared Ear (always-on local ambient listening)</span></label>
         <label class="toggle"><input type="checkbox" id="optWakeEnabled"><span>Enable Custom Wake Word (opens Command Palette when heard)</span></label>
         <div class="field-stack">
@@ -154,7 +193,21 @@
           </label>
           <div class="muted small">Matched phonetically against live Shared Ear transcripts. Trailing words after the wake phrase carry straight into the palette.</div>
         </div>
-        <div class="code-box small" id="earSocketBox"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Live Shared Ear Log</h2>
+            <p class="muted">Recent ambient transcripts captured on this Mac (saved in <code>ear.log</code> and controlled by Logs &amp; Retention).</p>
+          </div>
+          <button type="button" class="btn" id="earRefreshBtn">Refresh</button>
+        </div>
+        <div class="ear-feed" id="earFeed"></div>
+        <details class="dev-details">
+          <summary>Developer Unix socket info</summary>
+          <div class="code-box small" id="earSocketBox"></div>
+        </details>
       </div>
     </section>
 
@@ -213,6 +266,24 @@
           <button type="button" class="btn" id="retentionOpenDataBtn">Open Data Folder</button>
           <span class="muted small" id="retentionStatusLine"></span>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Live Logs</h2>
+            <p class="muted">Inspect recent app and Shared Ear activity without opening Terminal.</p>
+          </div>
+          <div class="row-actions">
+            <select id="logSourceSelect">
+              <option value="app">App Log (opensenses.log)</option>
+              <option value="ear">Shared Ear Log (ear.log)</option>
+            </select>
+            <button type="button" class="btn" id="logRefreshBtn">Refresh</button>
+            <button type="button" class="btn" id="logOpenFileBtn">Open File</button>
+          </div>
+        </div>
+        <pre class="code-box log-box" id="liveLogBox">No log lines yet.</pre>
       </div>
     </section>
 

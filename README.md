@@ -109,7 +109,7 @@ nc -U "$HOME/Library/Application Support/OpenSenses/ear.sock"
 
 ## Privacy & Permissions
 
-- Permissions are requested lazily only when you enable or trigger a sense: Microphone, Camera (Agent Eyes), Input Monitoring (Fn key), Accessibility (auto-paste), Screen Recording (Snip / `capture_screen`), and System Audio Recording (2-channel meetings).
+- Permissions are requested lazily only when you enable or trigger a sense: Microphone, Accessibility (Fn push-to-talk + auto-paste), Camera (Agent Eyes), Screen Recording (Snip / `capture_screen`), and System Audio Recording (2-channel meetings).
 - Shared Ear, Wake Word, and Cameras (Agent Eyes) default to **OFF**, so macOS's orange microphone and green camera indicators stay off until you explicitly opt in.
 - Agents can only see and capture webcams you explicitly enable and name in Settings; unplugged cameras fail cleanly and never silently fall back to another camera. Every snapshot flashes the HUD pill and is archived locally.
 - No audio, screenshots, clipboard entries, or transcripts leave your Mac unless you configure an optional cloud AI provider in Settings and invoke an AI action.

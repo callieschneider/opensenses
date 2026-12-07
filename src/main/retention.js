@@ -74,6 +74,55 @@ function cutoffFor(retention, now = Date.now(), forceEphemeralAll = false) {
   return null;
 }
 
+function pruneEarFiles(dataDir, cutoff) {
+  let removed = 0;
+  const jsonl = path.join(dataDir, "ear.jsonl");
+  if (fs.existsSync(jsonl)) {
+    try {
+      const lines = fs.readFileSync(jsonl, "utf8").split("\n").filter(Boolean);
+      const kept = [];
+      for (const line of lines) {
+        let obj;
+        try {
+          obj = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        const ts = Date.parse(obj?.at || "");
+        if (!Number.isFinite(ts) || ts < cutoff) removed++;
+        else kept.push(line);
+      }
+      if (kept.length !== lines.length) {
+        writeAtomic(jsonl, kept.length ? kept.join("\n") + "\n" : "");
+      }
+    } catch {}
+  }
+  const logFile = path.join(dataDir, "ear.log");
+  if (fs.existsSync(logFile)) {
+    try {
+      const lines = fs.readFileSync(logFile, "utf8").split("\n").filter(Boolean);
+      const kept = [];
+      let keepContinuation = true;
+      for (const line of lines) {
+        const ts = Date.parse(line.split(" ", 1)[0]);
+        if (Number.isFinite(ts)) {
+          keepContinuation = ts >= cutoff;
+          if (keepContinuation) kept.push(line);
+          else removed++;
+        } else if (keepContinuation) {
+          kept.push(line);
+        } else {
+          removed++;
+        }
+      }
+      if (kept.length !== lines.length) {
+        writeAtomic(logFile, kept.length ? kept.join("\n") + "\n" : "");
+      }
+    } catch {}
+  }
+  return removed;
+}
+
 function pruneDictationLogFile(dataDir, cutoff) {
   const file = path.join(dataDir, "dictation.jsonl");
   if (!fs.existsSync(file)) return 0;
@@ -211,6 +260,7 @@ class RetentionManager {
     if (!delegated) {
       removed.dictations = pruneDictationLogFile(this.dataDir, cutoff);
       removed.clips = pruneClipsDir(this.dataDir, cutoff, { allowPending: !preservePending });
+      removed.ear = pruneEarFiles(this.dataDir, cutoff);
     }
 
     removed.clipboard = this._pruneClipboard(cutoff);
@@ -417,6 +467,7 @@ class RetentionManager {
       counts: {
         cameraCaptures: countLines(path.join(this.dataDir, "captures", "camera", "index.jsonl")),
         dictations: countLines(path.join(this.dataDir, "dictation.jsonl")),
+        earUtterances: countLines(path.join(this.dataDir, "ear.jsonl")),
         clipboard,
         meetings: countDirs(path.join(this.dataDir, "meetings")),
         logBytes,
@@ -425,4 +476,4 @@ class RetentionManager {
   }
 }
 
-module.exports = { RetentionManager, cutoffFor, pruneDictationLogFile, pruneClipsDir, isInsideReal };
+module.exports = { RetentionManager, cutoffFor, pruneDictationLogFile, pruneClipsDir, pruneEarFiles, isInsideReal };

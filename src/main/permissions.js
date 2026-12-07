@@ -1,5 +1,5 @@
 // Lazy per-feature macOS TCC permission probes and System Settings deep links.
-const { shell } = require("electron");
+const { shell, systemPreferences } = require("electron");
 const native = require("../daemon/native");
 
 const PRIVACY_URLS = {
@@ -20,10 +20,14 @@ async function readPermissions() {
     native.inputStatus().catch(() => ({ granted: false })),
     native.systemAudioStatus().catch(() => ({ status: "unknown", granted: false })),
   ]);
+  const axElectron = typeof systemPreferences?.isTrustedAccessibilityClient === "function"
+    ? systemPreferences.isTrustedAccessibilityClient(false)
+    : false;
   return {
     mic: micRes?.mic || "unknown",
     camera: camRes?.camera || "unknown",
-    accessibility: Boolean(trustRes?.trusted),
+    accessibility: Boolean(axElectron || trustRes?.trusted),
+    accessibilityHelper: Boolean(trustRes?.trusted),
     screen: Boolean(screenRes?.granted),
     input: Boolean(inputRes?.granted),
     systemAudio: sysAudioRes?.status || (sysAudioRes?.granted ? "granted" : "unknown"),
@@ -40,6 +44,11 @@ async function requestPermission(kind) {
     if (cur?.camera === "not-asked") await native.cameraRequest().catch(() => null);
     else if (cur?.camera !== "granted") await shell.openExternal(PRIVACY_URLS.camera);
   } else if (kind === "accessibility") {
+    // Call Electron's main-process AX prompt directly so macOS registers the signed
+    // OpenSenses.app bundle (not just the child CLI) in Privacy & Security -> Accessibility.
+    if (typeof systemPreferences?.isTrustedAccessibilityClient === "function") {
+      systemPreferences.isTrustedAccessibilityClient(true);
+    }
     await native.trust(true).catch(() => null);
     await shell.openExternal(PRIVACY_URLS.accessibility);
   } else if (kind === "screen") {

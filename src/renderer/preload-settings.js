@@ -20,9 +20,15 @@ contextBridge.exposeInMainWorld("opensensesSettings", {
   cameraRecent: (limit) => ipcRenderer.invoke("settings:camera-recent", limit),
   copyText: (text) => ipcRenderer.invoke("settings:copy-text", text),
   openFolder: (which) => ipcRenderer.invoke("settings:open-folder", which),
+  openLog: (which) => ipcRenderer.invoke("settings:open-log", which),
+  readLog: (which, lines) => ipcRenderer.invoke("settings:read-log", { which, lines }),
+  earRecent: (limit) => ipcRenderer.invoke("settings:ear-recent", limit),
+  earRestart: () => ipcRenderer.invoke("settings:ear-restart"),
+  revealApp: () => ipcRenderer.invoke("settings:reveal-app"),
+  restartApp: () => ipcRenderer.invoke("settings:restart-app"),
   openExternal: (url) => ipcRenderer.send("settings:open-external", url),
   on: (channel, cb) => {
-    const allowed = ["settings:model-progress", "settings:tab", "settings:hotkeys-updated"];
+    const allowed = ["settings:model-progress", "settings:tab", "settings:hotkeys-updated", "settings:permissions-updated", "settings:ear-updated"];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => cb(payload));
   },
