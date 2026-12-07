@@ -232,7 +232,14 @@ class Coordinator {
       meetingStart: () => void this._request({ type: "meeting", action: "start" }).catch(() => null),
       meetingStop: () => void this._request({ type: "meeting", action: "stop" }).catch(() => null),
       toggleEar: (on) => this.updateSettings({ ear: { enabled: on }, ...(!on ? { wake: { enabled: false } } : {}) }),
-      toggleCamera: (on) => this.updateSettings({ camera: { enabled: on } }),
+      toggleCamera: (on) => {
+        this.updateSettings({ camera: { enabled: on } });
+        if (on) {
+          void native.cameraStatus().then((st) => {
+            if (st?.camera === "not-asked") return this._requestPermission("camera");
+          }).catch(() => {});
+        }
+      },
       toggleCameraDevice: (cam, enabled) => {
         const cur = Array.isArray(this.settings.camera?.sources) ? this.settings.camera.sources : [];
         const byId = new Map(cur.map((s) => [s.deviceId, { ...s }]));
