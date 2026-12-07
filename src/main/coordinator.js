@@ -47,6 +47,7 @@ class Coordinator {
     this.quitting = false;
     this.nextId = 1;
     this.pending = new Map();
+    this._inputPermTimer = null;
     this.status = { hotkeys: {}, conflicts: {}, daemon: null, dictation: { state: "idle", queued: 0 }, meeting: { state: "idle" }, ear: { state: "off" }, log: [] };
   }
 
@@ -225,7 +226,7 @@ class Coordinator {
       getState: async () => this._fullState(),
       updateSettings: (patch) => this.updateSettings(patch),
       requestPermission: (kind) => this._requestPermission(kind),
-      refreshPermissions: () => readPermissions(),
+      refreshPermissions: () => this._refreshPermissions(),
       downloadModel: () => this.models.download().then(() => this.models.status()),
       cancelModelDownload: () => {
         this.models.cancel();
@@ -469,10 +470,53 @@ class Coordinator {
       try {
         ok = globalShortcut.register(snipAccel, () => void this.snip());
       } catch {}
-      this.status.hotkeys.snip = { accelerator: snipAccel, ok };
+      this.status.hotkeys.snip = { accelerator: snipAccel, ok, ...(ok ? {} : { reason: "failed" }) };
     } else {
       this.status.hotkeys.snip = { accelerator: snipAccel || "", ok: false, reason: this.status.conflicts.snip || "off" };
     }
+    if (!this.settings.hotkeys.palette) {
+      this.status.hotkeys.palette = { accelerator: "", ok: false, reason: "off" };
+    } else if (this.status.conflicts.palette) {
+      this.status.hotkeys.palette = { accelerator: this.settings.hotkeys.palette, ok: false, reason: `held by ${this.status.conflicts.palette}` };
+    } else {
+      this.status.hotkeys.palette = { accelerator: this.settings.hotkeys.palette, ok: false, reason: "starting" };
+    }
+    if (!this.settings.dictation.enabled) {
+      this.status.hotkeys.dictate = { accelerator: this.settings.hotkeys.dictate || "", ok: false, reason: "dictation off" };
+    } else if (!this.settings.hotkeys.dictate) {
+      this.status.hotkeys.dictate = { accelerator: "", ok: false, reason: "off" };
+    } else if (this.status.conflicts.dictate) {
+      this.status.hotkeys.dictate = { accelerator: this.settings.hotkeys.dictate, ok: false, reason: `held by ${this.status.conflicts.dictate}` };
+    } else {
+      this.status.hotkeys.dictate = { accelerator: this.settings.hotkeys.dictate, ok: false, reason: "starting" };
+    }
+    if (!this.settings.hotkeys.dictate || !this.settings.dictation.enabled) this._stopInputPermWatch();
+  }
+
+  _stopInputPermWatch() {
+    if (this._inputPermTimer) {
+      clearInterval(this._inputPermTimer);
+      this._inputPermTimer = null;
+    }
+  }
+
+  // When Fn dictation is waiting on macOS Input Monitoring, poll lightly so granting the
+  // switch in System Settings re-arms opensenses-helper immediately without restarting the app.
+  _watchInputPermission() {
+    if (this._inputPermTimer || this.quitting) return;
+    this._inputPermTimer = setInterval(async () => {
+      if (this.quitting || this.status.hotkeys.dictate?.reason !== "input-monitoring") {
+        this._stopInputPermWatch();
+        return;
+      }
+      const res = await native.inputStatus().catch(() => ({ granted: false }));
+      if (res?.granted) {
+        this._stopInputPermWatch();
+        this.log("Input Monitoring granted; re-arming Fn dictation hotkey");
+        this.child?.postMessage({ type: "config", settings: this._daemonSettings(), dataDir: this.dataDir, modelsDir: this.modelsDir });
+      }
+    }, 2500);
+    this._inputPermTimer.unref?.();
   }
 
   _showDictationHud() {
@@ -540,6 +584,13 @@ class Coordinator {
         break;
       case "hotkey":
         this.status.hotkeys[msg.id] = { accelerator: msg.accelerator, ok: msg.ok, ...(msg.reason && msg.reason !== "ok" ? { reason: msg.reason } : {}) };
+        this.log(`hotkey ${msg.id} ${msg.accelerator}: ${msg.ok ? "registered" : `not registered (${msg.reason || "failed"})`}`);
+        if (msg.id === "dictate" && !msg.ok && msg.reason === "input-monitoring") {
+          this._watchInputPermission();
+        } else if (msg.id === "dictate" && msg.ok) {
+          this._stopInputPermWatch();
+        }
+        this.settingsWin?.notify("settings:hotkeys-updated", this.status.hotkeys);
         break;
       case "trigger":
         if (msg.id === "palette") this.palette.toggle();
@@ -841,10 +892,24 @@ class Coordinator {
     }
   }
 
+  async _rearmIfInputGranted(perms) {
+    if (perms?.input && this.status.hotkeys.dictate && !this.status.hotkeys.dictate.ok && this.status.hotkeys.dictate.reason === "input-monitoring") {
+      this._stopInputPermWatch();
+      this.child?.postMessage({ type: "config", settings: this._daemonSettings(), dataDir: this.dataDir, modelsDir: this.modelsDir });
+    }
+  }
+
+  async _refreshPermissions() {
+    const perms = await readPermissions();
+    await this._rearmIfInputGranted(perms);
+    return perms;
+  }
+
   async _requestPermission(kind) {
     const perms = await requestPermission(kind);
-    if (perms.input && this.status.hotkeys.dictate && !this.status.hotkeys.dictate.ok) {
-      this.child?.postMessage({ type: "config", settings: this._daemonSettings(), dataDir: this.dataDir, modelsDir: this.modelsDir });
+    await this._rearmIfInputGranted(perms);
+    if (kind === "input" && !perms.input && this.settings.hotkeys.dictate) {
+      this._watchInputPermission();
     }
     return perms;
   }
@@ -892,6 +957,7 @@ class Coordinator {
 
   async shutdown() {
     this.quitting = true;
+    this._stopInputPermWatch();
     globalShortcut.unregisterAll();
     this.clipHistory?.stop();
     try {

@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld("opensensesSettings", {
   openFolder: (which) => ipcRenderer.invoke("settings:open-folder", which),
   openExternal: (url) => ipcRenderer.send("settings:open-external", url),
   on: (channel, cb) => {
-    const allowed = ["settings:model-progress", "settings:tab"];
+    const allowed = ["settings:model-progress", "settings:tab", "settings:hotkeys-updated"];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => cb(payload));
   },

@@ -364,6 +364,42 @@ function syncAiVisibility(provider) {
   document.getElementById("aiTestRow").hidden = provider === "none";
 }
 
+function renderHotkeyStatuses(hotkeys, conflicts) {
+  const map = [
+    ["dictate", "hkDictateBadge"],
+    ["palette", "hkPaletteBadge"],
+    ["snip", "hkSnipBadge"],
+  ];
+  let needsInput = false;
+  for (const [id, badgeId] of map) {
+    const el = document.getElementById(badgeId);
+    if (!el) continue;
+    const hk = hotkeys?.[id];
+    if (hk?.ok) {
+      el.textContent = "Active";
+      el.className = "badge ok";
+    } else if (hk?.reason === "input-monitoring") {
+      needsInput = true;
+      el.textContent = "Needs Input Monitoring";
+      el.className = "badge warn";
+    } else if (!hk || hk.reason === "off" || hk.reason === "dictation off" || !hk.accelerator) {
+      el.textContent = hk?.reason === "dictation off" ? "Dictation Off" : "Off";
+      el.className = "badge";
+    } else {
+      el.textContent = hk.reason || "Inactive";
+      el.className = "badge warn";
+    }
+  }
+  const banner = document.getElementById("hkPermBanner");
+  if (banner) banner.hidden = !needsInput;
+  const conflictEntries = Object.entries(conflicts || {});
+  document.getElementById("hotkeyStatusLine").textContent = conflictEntries.length
+    ? "Conflicts: " + conflictEntries.map(([k, v]) => `${k} (${v})`).join(", ")
+    : needsInput
+      ? "Grant Input Monitoring to activate Fn push-to-talk; OpenSenses will arm it automatically as soon as you toggle it on."
+      : "Leave a shortcut blank to disable it.";
+}
+
 function hydrate(st) {
   state = st;
   const s = st.settings;
@@ -373,10 +409,7 @@ function hydrate(st) {
   document.getElementById("hkDictate").value = s.hotkeys.dictate || "";
   document.getElementById("hkPalette").value = s.hotkeys.palette || "";
   document.getElementById("hkSnip").value = s.hotkeys.snip || "";
-  const conflicts = Object.entries(st.conflicts || {});
-  document.getElementById("hotkeyStatusLine").textContent = conflicts.length
-    ? "Conflicts: " + conflicts.map(([k, v]) => `${k} (${v})`).join(", ")
-    : "No shortcut conflicts detected.";
+  renderHotkeyStatuses(st.hotkeys, st.conflicts);
 
   document.getElementById("optDictEnabled").checked = Boolean(s.dictation.enabled);
   document.getElementById("optDictCleanup").checked = s.dictation.cleanup !== false;
@@ -443,6 +476,17 @@ document.getElementById("cancelModelBtn").addEventListener("click", () => void a
       },
     }),
   );
+});
+document.getElementById("hkUseFnBtn").addEventListener("click", () => {
+  document.getElementById("hkDictate").value = "Fn";
+  void savePatch({ hotkeys: { dictate: "Fn" }, dictation: { enabled: true } });
+});
+document.getElementById("hkDefaultsBtn").addEventListener("click", () => {
+  void savePatch({ hotkeys: { dictate: "Fn", palette: "Command+Space", snip: "Command+Shift+2" }, dictation: { enabled: true } });
+});
+document.getElementById("hkGrantInputBtn").addEventListener("click", async () => {
+  const next = await api.requestPermission("input");
+  renderPermissions(next);
 });
 
 document.getElementById("optDictEnabled").addEventListener("change", (e) => savePatch({ dictation: { enabled: e.target.checked } }));
@@ -563,6 +607,10 @@ window.addEventListener("drop", (e) => e.preventDefault());
 
 api.on("settings:model-progress", (m) => renderModel(m));
 api.on("settings:tab", (tab) => selectTab(tab));
+api.on("settings:hotkeys-updated", (hotkeys) => {
+  if (state) state.hotkeys = hotkeys;
+  renderHotkeyStatuses(hotkeys, state?.conflicts);
+});
 
 (async () => {
   const initialTab = new URLSearchParams(location.search).get("tab") || "setup";

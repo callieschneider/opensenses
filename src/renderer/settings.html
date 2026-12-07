@@ -73,13 +73,33 @@
     <section class="tab-panel" data-panel="general" hidden>
       <h1>Hotkeys &amp; Dictation</h1>
       <div class="card">
-        <h2>Global Shortcuts</h2>
+        <div class="card-head">
+          <h2>Global Shortcuts</h2>
+          <div class="row-actions">
+            <button type="button" class="btn" id="hkUseFnBtn">Use Fn for Dictate</button>
+            <button type="button" class="btn" id="hkDefaultsBtn">Restore Defaults</button>
+          </div>
+        </div>
         <div class="field-grid">
-          <label>Dictate (hold or double-tap)<input type="text" id="hkDictate" placeholder="Fn"></label>
-          <label>Command Palette<input type="text" id="hkPalette" placeholder="Command+Space"></label>
-          <label>Snip Screen<input type="text" id="hkSnip" placeholder="Command+Shift+2"></label>
+          <label>
+            <span>Dictate (hold or double-tap) <span class="badge" id="hkDictateBadge">Off</span></span>
+            <input type="text" id="hkDictate" placeholder="Off">
+          </label>
+          <label>
+            <span>Command Palette <span class="badge" id="hkPaletteBadge">Off</span></span>
+            <input type="text" id="hkPalette" placeholder="Off">
+          </label>
+          <label>
+            <span>Snip Screen <span class="badge" id="hkSnipBadge">Off</span></span>
+            <input type="text" id="hkSnip" placeholder="Off">
+          </label>
+        </div>
+        <div class="row-actions" id="hkPermBanner" hidden>
+          <span class="err-line" id="hkPermMsg">Fn dictation needs Input Monitoring permission in macOS System Settings.</span>
+          <button type="button" class="btn primary" id="hkGrantInputBtn">Grant Input Monitoring</button>
         </div>
         <div class="muted small" id="hotkeyStatusLine"></div>
+        <div class="muted small">Tip: for the Fn / Globe key, set macOS System Settings → Keyboard → "Press 🌐 key to" → Do Nothing so tapping Fn does not open Emoji.</div>
       </div>
 
       <div class="card">
