@@ -145,6 +145,39 @@ class ClipboardHistory {
     return list.slice(0, limit);
   }
 
+  _safeUnlinkImage(imgPath) {
+    if (!imgPath) return;
+    try {
+      const baseReal = fs.realpathSync(this.dir);
+      const lst = fs.lstatSync(imgPath);
+      if (lst.isSymbolicLink()) return;
+      const real = fs.realpathSync(imgPath);
+      if (real.startsWith(baseReal + path.sep)) fs.unlinkSync(real);
+    } catch {}
+  }
+
+  pruneOlderThan(cutoffMs) {
+    if (typeof cutoffMs !== "number" || !Number.isFinite(cutoffMs)) return 0;
+    let removed = 0;
+    const kept = [];
+    for (const it of this.items) {
+      if (typeof it?.at === "number" && it.at >= cutoffMs) {
+        kept.push(it);
+      } else {
+        removed++;
+        if (it?.kind === "image" && it?.path) {
+          this._safeUnlinkImage(it.path);
+        }
+      }
+    }
+    if (removed > 0) {
+      this.items = kept;
+      // Preserve lastHash/lastRawImgSig so the current pasteboard is not re-captured on the next poll.
+      this._save();
+    }
+    return removed;
+  }
+
   restore(item) {
     if (!item) return false;
     if (item.kind === "image" && item.path && fs.existsSync(item.path)) {

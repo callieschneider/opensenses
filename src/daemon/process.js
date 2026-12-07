@@ -12,6 +12,7 @@ const wake = require("./wake");
 const { Meetings } = require("./meeting");
 const { loadRecentDictations, FailedDictations } = require("./history");
 const { ClipStore } = require("./clip-store");
+const { pruneDictationLogFile, pruneClipsDir } = require("../main/retention");
 
 const port = process.parentPort;
 const send = (msg) => port?.postMessage(msg);
@@ -516,6 +517,21 @@ port?.on("message", async ({ data: msg }) => {
     case "ear-recent":
       send({ type: "reply", id: msg.id, result: { enabled: Boolean(ear?.running), items: ear ? ear.getRecent(msg.limit || 20) : [] } });
       break;
+    case "retention-prune": {
+      const cutoff = Number(msg.cutoff);
+      if (dataDir && Number.isFinite(cutoff)) {
+        pruneDictationLogFile(dataDir, cutoff);
+        pruneClipsDir(dataDir, cutoff, { allowPending: Boolean(msg.allowPending) });
+        failedStore?.pruneOlderThan(cutoff);
+        ear?.pruneOlderThan(cutoff);
+        send({
+          type: "dictation-history-init",
+          recent: loadRecentDictations(dataDir),
+          failed: failedStore ? failedStore.list() : [],
+        });
+      }
+      break;
+    }
     case "status":
       send({
         type: "reply",

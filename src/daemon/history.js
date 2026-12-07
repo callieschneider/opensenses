@@ -175,6 +175,14 @@ class FailedDictations {
     this.items = [];
     this._save();
   }
+
+  pruneOlderThan(cutoffMs) {
+    if (typeof cutoffMs !== "number" || !Number.isFinite(cutoffMs)) return 0;
+    const before = this.items.length;
+    this.items = this.items.filter((it) => (it?.createdAt || 0) >= cutoffMs && this._wavExists(it.wavFile));
+    if (this.items.length !== before) this._save();
+    return before - this.items.length;
+  }
 }
 
 module.exports = {

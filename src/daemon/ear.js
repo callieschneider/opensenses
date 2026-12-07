@@ -252,6 +252,20 @@ class SharedEar extends EventEmitter {
     return this.recent.slice(0, Math.max(1, Math.min(MAX_RECENT_UTTERANCES, limit)));
   }
 
+  pruneOlderThan(cutoffMs) {
+    if (typeof cutoffMs !== "number" || !Number.isFinite(cutoffMs)) return 0;
+    const before = this.recent.length;
+    this.recent = this.recent.filter((u) => {
+      const ts = Date.parse(u?.at || "");
+      return Number.isFinite(ts) && ts >= cutoffMs;
+    });
+    if (!this.recent.length) {
+      this.lastText = "";
+      this.lastTextAt = 0;
+    }
+    return before - this.recent.length;
+  }
+
   status() {
     return {
       running: this.running,

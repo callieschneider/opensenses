@@ -10,6 +10,7 @@ const { ModelManager } = require("./model-manager");
 const { readPermissions, requestPermission } = require("./permissions");
 const { wantsScreens, snipRegion, captureScreens } = require("./screen-capture");
 const { CameraManager } = require("./camera");
+const { RetentionManager } = require("./retention");
 const aiClient = require("./ai-client");
 const { SensesTray } = require("./tray");
 const { HudWindow } = require("./hud-window");
@@ -36,6 +37,7 @@ class Coordinator {
     this.dictionary = null;
     this.clipHistory = null;
     this.camera = null;
+    this.retention = null;
     this.tray = null;
     this.hud = new HudWindow();
     this.palette = null;
@@ -61,8 +63,12 @@ class Coordinator {
     return this.secrets ? this.secrets.get("openrouterApiKey") : "";
   }
 
+  getLocalApiKey() {
+    return this.secrets ? this.secrets.get("localApiKey") : "";
+  }
+
   isAiConfigured() {
-    return aiClient.isConfigured(this.settings.ai, this.getApiKey());
+    return aiClient.isConfigured(this.settings.ai, this.getApiKey(), this.getLocalApiKey());
   }
 
   getMcpConfig() {
@@ -130,6 +136,39 @@ class Coordinator {
         else this.hud.show("", `Camera (${alias}) failed${error ? ` · ${String(error).slice(0, 72)}` : ""}`, 3000, () => this._showDictationHud());
       },
     });
+    this.retention = new RetentionManager({
+      dataDir: this.dataDir,
+      getRetention: () => this.settings.retention,
+      clipHistory: this.clipHistory,
+      isMeetingActive: (dirName) => {
+        const st = this.status.meeting?.state;
+        if (!st || st === "idle") return false;
+        const activeDir = String(this.status.meeting?.dir || "");
+        return !activeDir || activeDir.endsWith(dirName);
+      },
+      pruneDaemon: ({ cutoff, allowPending }) => {
+        if (!this.child) return false;
+        try {
+          this.child.postMessage({ type: "retention-prune", cutoff, allowPending });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      onSweep: ({ cutoff, forceEphemeralAll }) => {
+        if (forceEphemeralAll) {
+          this.status.log = [];
+          this.tray?.setHistory({ recent: [], failed: [] });
+        } else if (typeof cutoff === "number") {
+          this.status.log = this.status.log.filter((line) => {
+            const ts = Date.parse(String(line).split(" ", 1)[0]);
+            return Number.isFinite(ts) && ts >= cutoff;
+          });
+        }
+      },
+      onLog: (line) => this.log(line),
+    });
+    this.retention.start();
 
     this._initWindows();
     this._initTray();
@@ -196,10 +235,18 @@ class Coordinator {
       dictUpsert: (entry) => this.dictionary.upsert(entry),
       dictRemove: (id) => this.dictionary.remove(id),
       setSecret: (key, value) => {
+        if (!["openrouterApiKey", "localApiKey"].includes(key)) throw new Error(`Unknown secret key: ${key}`);
         this.secrets.set(key, value);
-        return { hasOpenrouterKey: this.secrets.has("openrouterApiKey") };
+        return {
+          hasOpenrouterKey: this.secrets.has("openrouterApiKey"),
+          hasLocalKey: this.secrets.has("localApiKey"),
+        };
       },
-      testAi: () => aiClient.testConnection({ aiConfig: this.settings.ai, apiKey: this.getApiKey() }),
+      testAi: () => aiClient.testConnection({ aiConfig: this.settings.ai, apiKey: this.getApiKey(), localApiKey: this.getLocalApiKey() }),
+      retentionSweep: () => {
+        const res = this.retention.sweep();
+        return { ...res, stats: this.retention.stats() };
+      },
       getMcpConfig: () => this.getMcpConfig(),
       cameraList: () => this.camera.listForSettings(),
       cameraPreview: (deviceId) => this.camera.previewDevice({ deviceId }),
@@ -462,6 +509,7 @@ class Coordinator {
       const aiText = await aiClient.cleanDictationWithAi({
         aiConfig: this.settings.ai,
         apiKey: this.getApiKey(),
+        localApiKey: this.getLocalApiKey(),
         text: plan.localText,
         matchedTerms: plan.matchedTerms,
         frontApp: front?.name || "",
@@ -685,6 +733,7 @@ class Coordinator {
       const out = await aiClient.askStream({
         aiConfig: this.settings.ai,
         apiKey: this.getApiKey(),
+        localApiKey: this.getLocalApiKey(),
         messages,
         signal: ac.signal,
         onDelta: (_d, full, model) => {
@@ -811,6 +860,10 @@ class Coordinator {
     if (this.settings.dictation.hud === false) this.hud.hide();
     if (this.settings.mcp.enabled) void this._startBridge();
     else void this._stopBridge();
+    if (patch.retention && this.retention) {
+      this.retention.reschedule();
+      if (this.settings.retention?.mode !== "infinite") this.retention.sweep();
+    }
     return { settings: this.settings, hotkeys: this.status.hotkeys, conflicts: this.status.conflicts };
   }
 
@@ -826,9 +879,11 @@ class Coordinator {
       conflicts: this.status.conflicts,
       permissions,
       camera,
+      retention: this.retention ? this.retention.stats() : null,
       model: this.models.status(),
       daemon: daemonStatus,
       hasOpenrouterKey: this.secrets.has("openrouterApiKey"),
+      hasLocalKey: this.secrets.has("localApiKey"),
       aiConfigured: this.isAiConfigured(),
       mcp: this.getMcpConfig(),
       dataDir: this.dataDir,
@@ -847,6 +902,8 @@ class Coordinator {
     this.palette?.destroy();
     this.settingsWin?.destroy();
     this.tray?.destroy();
+    // Final ephemeral sweep runs last so daemon exit / bridge stop logs do not linger.
+    this.retention?.stop();
   }
 }
 

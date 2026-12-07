@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("opensensesSettings", {
   dictRemove: (id) => ipcRenderer.invoke("settings:dict-remove", id),
   setSecret: (key, value) => ipcRenderer.invoke("settings:secret-set", { key, value }),
   testAi: () => ipcRenderer.invoke("settings:ai-test"),
+  retentionSweep: () => ipcRenderer.invoke("settings:retention-sweep"),
   getMcpConfig: () => ipcRenderer.invoke("settings:mcp-config"),
   cameraList: () => ipcRenderer.invoke("settings:camera-list"),
   cameraPreview: (deviceId) => ipcRenderer.invoke("settings:camera-preview", deviceId),

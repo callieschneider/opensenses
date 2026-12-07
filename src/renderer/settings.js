@@ -15,7 +15,7 @@ let dictTerms = [];
 let cameraState = null;
 
 function selectTab(tab) {
-  const valid = ["setup", "general", "cameras", "ear", "dictionary", "mcp", "ai"].includes(tab) ? tab : "setup";
+  const valid = ["setup", "general", "cameras", "ear", "dictionary", "retention", "mcp", "ai"].includes(tab) ? tab : "setup";
   document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === valid));
   document.querySelectorAll(".tab-panel").forEach((p) => (p.hidden = p.dataset.panel !== valid));
   if (valid === "cameras") void loadCameras();
@@ -338,6 +338,25 @@ async function loadCameras() {
   }
 }
 
+function syncRetentionVisibility(mode) {
+  document.getElementById("retentionDaysRow").hidden = mode !== "days";
+  document.getElementById("retentionEphemeralRow").hidden = mode !== "ephemeral";
+}
+
+function renderRetention(ret) {
+  if (!ret) return;
+  const mode = ret.mode || "infinite";
+  document.getElementById("retentionMode").value = mode;
+  document.getElementById("retentionDays").value = String(ret.days || 30);
+  document.getElementById("retentionEphemeralSec").value = String(ret.ephemeralSeconds || 60);
+  document.getElementById("optRetentionMeetings").checked = Boolean(ret.includeMeetings);
+  syncRetentionVisibility(mode);
+  const c = ret.counts || {};
+  const kb = c.logBytes ? `${(c.logBytes / 1024).toFixed(1)} KB` : "0 KB";
+  document.getElementById("retentionStatsLine").textContent =
+    `Stored now: ${c.cameraCaptures || 0} camera snap(s) · ${c.dictations || 0} dictation(s) · ${c.clipboard || 0} clipboard item(s) · ${c.meetings || 0} meeting(s) · ${kb} app log`;
+}
+
 function syncAiVisibility(provider) {
   document.getElementById("openrouterFields").hidden = provider !== "openrouter";
   document.getElementById("localAiFields").hidden = provider !== "local";
@@ -375,14 +394,20 @@ function hydrate(st) {
   document.getElementById("mcpConfigCode").textContent = JSON.stringify(st.mcp.configObject, null, 2);
 
   document.getElementById("aiProvider").value = s.ai.provider || "none";
-  document.getElementById("openrouterModel").value = s.ai.openrouterModel || "google/gemini-2.5-flash";
+  document.getElementById("openrouterModel").value = s.ai.openrouterModel || "google/gemini-3.8-flash";
   document.getElementById("localBaseUrl").value = s.ai.localBaseUrl || "http://127.0.0.1:11434/v1";
   document.getElementById("localModel").value = s.ai.localModel || "llama3.2";
   document.getElementById("optAiCleanup").checked = s.ai.cleanupWithAi !== false;
   const kb = document.getElementById("keyBadge");
   kb.textContent = st.hasOpenrouterKey ? "Saved in Keychain" : "Not set";
   kb.className = "badge " + (st.hasOpenrouterKey ? "ok" : "");
+  const lkb = document.getElementById("localKeyBadge");
+  if (lkb) {
+    lkb.textContent = st.hasLocalKey ? "Saved in Keychain" : "Not set";
+    lkb.className = "badge " + (st.hasLocalKey ? "ok" : "");
+  }
   syncAiVisibility(s.ai.provider || "none");
+  renderRetention(st.retention || s.retention);
 }
 
 async function savePatch(patch) {
@@ -471,6 +496,60 @@ document.getElementById("saveKeyBtn").addEventListener("click", async () => {
 document.getElementById("clearKeyBtn").addEventListener("click", async () => {
   await api.setSecret("openrouterApiKey", "");
   hydrate(await api.getState());
+});
+document.getElementById("saveLocalKeyBtn").addEventListener("click", async () => {
+  const val = document.getElementById("localApiKey").value.trim();
+  if (!val) return;
+  await api.setSecret("localApiKey", val);
+  document.getElementById("localApiKey").value = "";
+  hydrate(await api.getState());
+});
+document.getElementById("clearLocalKeyBtn").addEventListener("click", async () => {
+  await api.setSecret("localApiKey", "");
+  hydrate(await api.getState());
+});
+document.getElementById("retentionMode").addEventListener("change", (e) => {
+  syncRetentionVisibility(e.target.value);
+});
+document.getElementById("retentionSaveBtn").addEventListener("click", async () => {
+  const mode = document.getElementById("retentionMode").value;
+  const days = Math.max(1, Math.min(3650, Math.round(Number(document.getElementById("retentionDays").value) || 30)));
+  const ephemeralSeconds = Math.max(5, Math.min(3600, Math.round(Number(document.getElementById("retentionEphemeralSec").value) || 60)));
+  const includeMeetings = document.getElementById("optRetentionMeetings").checked;
+  document.getElementById("retentionDays").value = String(days);
+  document.getElementById("retentionEphemeralSec").value = String(ephemeralSeconds);
+
+  const cur = state?.settings?.retention || { mode: "infinite", days: 30, ephemeralSeconds: 60, includeMeetings: false };
+  const shortening =
+    (cur.mode === "infinite" && mode !== "infinite") ||
+    (cur.mode === "days" && mode === "ephemeral") ||
+    (cur.mode === "days" && mode === "days" && days < (cur.days || 30)) ||
+    (cur.mode === "ephemeral" && mode === "ephemeral" && ephemeralSeconds < (cur.ephemeralSeconds || 60)) ||
+    (!cur.includeMeetings && includeMeetings && mode !== "infinite");
+
+  if (shortening) {
+    const c = state?.retention?.counts || {};
+    const summary = `${c.cameraCaptures || 0} camera snap(s), ${c.dictations || 0} dictation(s), ${c.clipboard || 0} clipboard item(s)` +
+      (includeMeetings ? `, ${c.meetings || 0} meeting(s)` : "");
+    const desc = mode === "ephemeral" ? `ephemeral (${ephemeralSeconds}s handoff)` : `${days} day(s)`;
+    if (!window.confirm(`Switch retention to ${desc} and immediately delete expired items?\n\nCurrently stored: ${summary}.`)) {
+      renderRetention(state?.retention || cur);
+      return;
+    }
+  }
+  await savePatch({ retention: { mode, days, ephemeralSeconds, includeMeetings } });
+  const el = document.getElementById("retentionStatusLine");
+  el.textContent = "Retention policy saved.";
+  setTimeout(() => (el.textContent = ""), 2500);
+});
+document.getElementById("retentionOpenDataBtn").addEventListener("click", () => api.openFolder("data"));
+document.getElementById("retentionPurgeBtn").addEventListener("click", async () => {
+  const el = document.getElementById("retentionStatusLine");
+  const res = await api.retentionSweep();
+  const total = Object.values(res.removed || {}).reduce((a, b) => a + b, 0);
+  el.textContent = res.mode === "infinite" ? "Infinite mode keeps everything." : `Purged ${total} expired item(s).`;
+  if (res.stats) renderRetention(res.stats);
+  setTimeout(() => (el.textContent = ""), 3000);
 });
 document.getElementById("testAiBtn").addEventListener("click", async () => {
   const el = document.getElementById("aiTestResult");

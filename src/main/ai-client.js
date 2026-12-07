@@ -2,7 +2,7 @@
 // Completely dormant unless the user chooses a provider in Settings.
 const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 
-function resolveEndpoint(aiConfig, apiKey) {
+function resolveEndpoint(aiConfig, apiKey, localApiKey = "") {
   if (!aiConfig || aiConfig.provider === "none") return null;
   if (aiConfig.provider === "openrouter") {
     if (!apiKey) return null;
@@ -11,7 +11,7 @@ function resolveEndpoint(aiConfig, apiKey) {
       label: "OpenRouter",
       url: `${OPENROUTER_BASE}/chat/completions`,
       modelsUrl: `${OPENROUTER_BASE}/models`,
-      model: aiConfig.openrouterModel || "google/gemini-2.5-flash",
+      model: aiConfig.openrouterModel || "google/gemini-3.8-flash",
       headers: {
         "content-type": "application/json",
         authorization: `Bearer ${apiKey}`,
@@ -22,23 +22,29 @@ function resolveEndpoint(aiConfig, apiKey) {
   }
   if (aiConfig.provider === "local") {
     const base = String(aiConfig.localBaseUrl || "http://127.0.0.1:11434/v1").replace(/\/+$/, "");
-    // Never forward the OpenRouter API key to the local endpoint.
+    // Never forward the OpenRouter API key to the local endpoint; only attach localApiKey on HTTPS or loopback.
+    const headers = { "content-type": "application/json" };
+    if (localApiKey) {
+      try {
+        const u = new URL(base);
+        const isLoopback = u.hostname === "127.0.0.1" || u.hostname === "localhost" || u.hostname === "::1" || u.hostname === "[::1]";
+        if (u.protocol === "https:" || isLoopback) headers.authorization = `Bearer ${localApiKey}`;
+      } catch {}
+    }
     return {
       provider: "local",
       label: "Local AI",
       url: `${base}/chat/completions`,
       modelsUrl: `${base}/models`,
       model: aiConfig.localModel || "llama3.2",
-      headers: {
-        "content-type": "application/json",
-      },
+      headers,
     };
   }
   return null;
 }
 
-function isConfigured(aiConfig, apiKey) {
-  return Boolean(resolveEndpoint(aiConfig, apiKey));
+function isConfigured(aiConfig, apiKey, localApiKey = "") {
+  return Boolean(resolveEndpoint(aiConfig, apiKey, localApiKey));
 }
 
 function buildUserContent(text, images = []) {
@@ -54,12 +60,13 @@ function buildUserContent(text, images = []) {
 async function askStream({
   aiConfig,
   apiKey,
+  localApiKey = "",
   messages,
   onDelta = () => {},
   signal,
   fetchImpl = globalThis.fetch,
 }) {
-  const ep = resolveEndpoint(aiConfig, apiKey);
+  const ep = resolveEndpoint(aiConfig, apiKey, localApiKey);
   if (!ep) {
     throw new Error("AI is not configured. Add an OpenRouter API key or select a local Ollama/LM Studio model in Settings.");
   }
@@ -117,13 +124,14 @@ async function askStream({
 async function cleanDictationWithAi({
   aiConfig,
   apiKey,
+  localApiKey = "",
   text,
   matchedTerms = [],
   frontApp = "",
   fetchImpl = globalThis.fetch,
   timeoutMs = 3500,
 }) {
-  const ep = resolveEndpoint(aiConfig, apiKey);
+  const ep = resolveEndpoint(aiConfig, apiKey, localApiKey);
   if (!ep || aiConfig.cleanupWithAi === false) return null;
 
   const glossary = matchedTerms
@@ -161,12 +169,12 @@ async function cleanDictationWithAi({
   return out || null;
 }
 
-async function testConnection({ aiConfig, apiKey, fetchImpl = globalThis.fetch }) {
-  const ep = resolveEndpoint(aiConfig, apiKey);
+async function testConnection({ aiConfig, apiKey, localApiKey = "", fetchImpl = globalThis.fetch }) {
+  const ep = resolveEndpoint(aiConfig, apiKey, localApiKey);
   if (!ep) return { ok: false, error: "Provider not configured." };
   try {
     const res = await fetchImpl(ep.modelsUrl, {
-      headers: ep.provider === "openrouter" ? { authorization: ep.headers.authorization } : {},
+      headers: ep.headers.authorization ? { authorization: ep.headers.authorization } : {},
       signal: AbortSignal.timeout(6000),
     });
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };

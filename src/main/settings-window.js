@@ -30,6 +30,7 @@ class SettingsWindow {
     ipcMain.handle("settings:dict-remove", (e, id) => (assertSender(e), this.handlers.dictRemove(id)));
     ipcMain.handle("settings:secret-set", (e, { key, value }) => (assertSender(e), this.handlers.setSecret(key, value)));
     ipcMain.handle("settings:ai-test", (e) => (assertSender(e), this.handlers.testAi()));
+    ipcMain.handle("settings:retention-sweep", (e) => (assertSender(e), this.handlers.retentionSweep()));
     ipcMain.handle("settings:mcp-config", (e) => (assertSender(e), this.handlers.getMcpConfig()));
     ipcMain.handle("settings:camera-list", (e) => (assertSender(e), this.handlers.cameraList()));
     ipcMain.handle("settings:camera-preview", (e, deviceId) => (assertSender(e), this.handlers.cameraPreview(deviceId)));

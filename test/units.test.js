@@ -520,3 +520,128 @@ test("camera: config sanitization, privacy gate, allowlist isolation, offline gu
   });
   assert.equal(renamed.camera.defaultSource, "bench-2");
 });
+
+test("retention: supports infinite, arbitrary days, and ephemeral handoff modes with meeting safety", () => {
+  const { RetentionManager } = require("../src/main/retention");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensenses-ret-"));
+  const camDir = path.join(dir, "captures", "camera", "2026-11-01");
+  const camRecentDir = path.join(dir, "captures", "camera", "2026-12-07");
+  fs.mkdirSync(camDir, { recursive: true });
+  fs.mkdirSync(camRecentDir, { recursive: true });
+  fs.mkdirSync(path.join(dir, "meetings", "2026-10-01T10-00-00"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "meetings", "2026-10-01T10-00-00", "transcript.md"), "# Meeting");
+
+  const now = Date.parse("2026-12-07T20:00:00Z");
+  const oldAt = new Date(now - 10 * 24 * 60 * 60 * 1000).toISOString();
+  const recentAt = new Date(now - 20 * 1000).toISOString();
+  const oldJpg = path.join(camDir, "old.jpg");
+  const recentJpg = path.join(camRecentDir, "recent.jpg");
+  fs.writeFileSync(oldJpg, Buffer.from([0xff, 0xd8, 0xff]));
+  fs.writeFileSync(recentJpg, Buffer.from([0xff, 0xd8, 0xff]));
+  const oldTime = new Date(now - 10 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(oldJpg, oldTime, oldTime);
+  fs.utimesSync(path.join(dir, "meetings", "2026-10-01T10-00-00"), oldTime, oldTime);
+
+  fs.writeFileSync(
+    path.join(dir, "captures", "camera", "index.jsonl"),
+    [
+      JSON.stringify({ at: oldAt, alias: "desk", path: oldJpg }),
+      JSON.stringify({ at: recentAt, alias: "desk", path: recentJpg }),
+    ].join("\n") + "\n",
+  );
+  fs.writeFileSync(
+    path.join(dir, "dictation.jsonl"),
+    [
+      JSON.stringify({ at: oldAt, text: "old note" }),
+      JSON.stringify({ at: recentAt, text: "fresh note" }),
+    ].join("\n") + "\n",
+  );
+  fs.writeFileSync(path.join(dir, "opensenses.log"), `${oldAt} old log\n${recentAt} fresh log\n`);
+
+  let retCfg = config.sanitizePatch(config.DEFAULTS, { retention: { mode: "infinite" } }).retention;
+  const mgr = new RetentionManager({ dataDir: dir, getRetention: () => retCfg });
+
+  // 1. Infinite mode removes nothing
+  const rInf = mgr.sweep({ now });
+  assert.equal(rInf.removed.camera, 0);
+  assert.equal(fs.existsSync(oldJpg), true);
+
+  // 2. Arbitrary days mode (e.g. 5 days) removes 10-day-old records, keeps 20s-old records, protects meetings by default
+  retCfg = config.sanitizePatch(config.DEFAULTS, { retention: { mode: "days", days: 5, includeMeetings: false } }).retention;
+  const rDays = mgr.sweep({ now });
+  assert.equal(rDays.removed.camera, 1);
+  assert.equal(rDays.removed.dictations, 1);
+  assert.equal(rDays.removed.logs, 1);
+  assert.equal(rDays.removed.meetings, 0);
+  assert.equal(fs.existsSync(oldJpg), false);
+  assert.equal(fs.existsSync(recentJpg), true);
+  assert.equal(fs.existsSync(path.join(dir, "meetings", "2026-10-01T10-00-00")), true);
+
+  // 3. Ephemeral mode (60s handoff): 20s-old item survives handoff window, then disappears after 61s (or on shutdown flush)
+  retCfg = config.sanitizePatch(config.DEFAULTS, { retention: { mode: "ephemeral", ephemeralSeconds: 60 } }).retention;
+  const rEphKeep = mgr.sweep({ now });
+  assert.equal(rEphKeep.removed.camera, 0);
+  assert.equal(fs.existsSync(recentJpg), true);
+
+  const rEphExpire = mgr.sweep({ now: now + 61_000 });
+  assert.equal(rEphExpire.removed.camera, 1);
+  assert.equal(rEphExpire.removed.dictations, 1);
+  assert.equal(fs.existsSync(recentJpg), false);
+
+  // Local AI bearer key isolation: localApiKey goes only to loopback/https local endpoints, never openrouterApiKey
+  const epWithLocal = aiClient.resolveEndpoint(
+    { provider: "local", localBaseUrl: "http://127.0.0.1:47900/v1", localModel: "qwen3" },
+    "sk-or-secret",
+    "local-token-123",
+  );
+  assert.equal(epWithLocal.headers.authorization, "Bearer local-token-123");
+  const epRemotePlaintext = aiClient.resolveEndpoint(
+    { provider: "local", localBaseUrl: "http://198.51.100.10:11434/v1", localModel: "qwen3" },
+    "sk-or-secret",
+    "local-token-123",
+  );
+  assert.equal(epRemotePlaintext.headers.authorization, undefined);
+
+  // Untranscribed meeting (state="stopped", no transcript.md) is NEVER deleted during transcription even with includeMeetings:true
+  const transcribingDir = path.join(dir, "meetings", "2026-10-02T10-00-00");
+  fs.mkdirSync(transcribingDir, { recursive: true });
+  fs.writeFileSync(path.join(transcribingDir, "recording.json"), JSON.stringify({ state: "stopped" }));
+  fs.utimesSync(path.join(transcribingDir, "recording.json"), oldTime, oldTime);
+  fs.utimesSync(transcribingDir, oldTime, oldTime);
+
+  // Symlink escape guard: a symlinked file outside captures/camera must never be unlinked
+  fs.mkdirSync(camRecentDir, { recursive: true });
+  const outsideFile = path.join(dir, "keep-me.txt");
+  fs.writeFileSync(outsideFile, "important");
+  const symInCam = path.join(camRecentDir, "escape.jpg");
+  fs.symlinkSync(outsideFile, symInCam);
+  fs.writeFileSync(
+    path.join(dir, "captures", "camera", "index.jsonl"),
+    JSON.stringify({ at: oldAt, alias: "desk", path: symInCam }) + "\n",
+  );
+
+  // Multi-line continuation log lines follow parent timestamp
+  fs.writeFileSync(path.join(dir, "opensenses.log"), `${oldAt} old err\n  stack line\n${recentAt} keep err\n  keep stack\n`);
+
+  retCfg = config.sanitizePatch(config.DEFAULTS, { retention: { mode: "days", days: 5, includeMeetings: true } }).retention;
+  mgr.sweep({ now });
+  assert.equal(fs.existsSync(transcribingDir), true, "untranscribed meeting must survive until transcript.md exists");
+  assert.equal(fs.existsSync(outsideFile), true, "symlink target outside captures dir must never be deleted");
+  const trimmedLog = fs.readFileSync(path.join(dir, "opensenses.log"), "utf8");
+  assert.ok(!trimmedLog.includes("stack line") && trimmedLog.includes("keep stack"));
+
+  // Clipboard pruneOlderThan keeps lastHash intact so current pasteboard is not re-captured
+  const { ClipboardHistory } = require("../src/palette/clipboard");
+  const fakeCb = {
+    availableFormats: () => ["text/plain"],
+    readText: () => "copied text",
+    writeText: () => {},
+  };
+  const clip = new ClipboardHistory(dir, fakeCb, null);
+  clip._poll();
+  assert.equal(clip.items.length, 1);
+  clip.pruneOlderThan(Date.now() + 10_000);
+  assert.equal(clip.items.length, 0);
+  clip._poll();
+  assert.equal(clip.items.length, 0, "ephemeral clipboard sweep must not immediately re-capture unchanged pasteboard");
+});

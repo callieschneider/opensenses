@@ -22,6 +22,7 @@
       <button type="button" data-tab="cameras">Cameras (Agent Eyes)</button>
       <button type="button" data-tab="ear">Shared Ear &amp; Wake Word</button>
       <button type="button" data-tab="dictionary">Custom Dictionary</button>
+      <button type="button" data-tab="retention">Logs &amp; Retention</button>
       <button type="button" data-tab="mcp">MCP Server</button>
       <button type="button" data-tab="ai">Optional AI (BYOK)</button>
     </nav>
@@ -155,6 +156,46 @@
       </div>
     </section>
 
+    <section class="tab-panel" data-panel="retention" hidden>
+      <h1>Logs &amp; Capture Retention</h1>
+      <p class="lead">Choose how long OpenSenses keeps local camera snapshots, dictation history, clipboard entries, and app logs on disk.</p>
+
+      <div class="card">
+        <h2>Log Timeline</h2>
+        <div class="field-stack">
+          <label>Retention policy
+            <select id="retentionMode">
+              <option value="infinite">Infinite (keep forever)</option>
+              <option value="days">Custom number of days</option>
+              <option value="ephemeral">Ephemeral (keep only long enough for triggered apps / agents)</option>
+            </select>
+          </label>
+          <div id="retentionDaysRow" class="inline-row" hidden>
+            <label style="flex:1">Keep logs and captures for (days)
+              <input type="number" id="retentionDays" min="1" max="3650" step="1" value="30">
+            </label>
+          </div>
+          <div id="retentionEphemeralRow" class="field-stack" hidden>
+            <label>Handoff window before auto-delete (seconds)
+              <input type="number" id="retentionEphemeralSec" min="5" max="3600" step="5" value="60">
+            </label>
+            <div class="muted small">Items stay on disk only for this handoff window so MCP agents or triggered apps can read them, and are wiped cleanly on app quit and relaunch.</div>
+          </div>
+          <label class="toggle">
+            <input type="checkbox" id="optRetentionMeetings">
+            <span>Also expire recorded meetings on this schedule (off by default to protect transcripts)</span>
+          </label>
+        </div>
+        <div class="muted small" id="retentionStatsLine"></div>
+        <div class="row-actions">
+          <button type="button" class="btn primary" id="retentionSaveBtn">Apply Policy</button>
+          <button type="button" class="btn" id="retentionPurgeBtn">Purge Expired Now</button>
+          <button type="button" class="btn" id="retentionOpenDataBtn">Open Data Folder</button>
+          <span class="muted small" id="retentionStatusLine"></span>
+        </div>
+      </div>
+    </section>
+
     <section class="tab-panel" data-panel="mcp" hidden>
       <h1>Background MCP Server</h1>
       <p class="lead">Expose your Mac's local senses to Claude Desktop, Cursor, OpenCode, or Claude Code over a single shared daemon without duplicating speech-model RAM.</p>
@@ -194,7 +235,7 @@
             </div>
           </label>
           <label>Model ID
-            <input type="text" id="openrouterModel" placeholder="google/gemini-2.5-flash">
+            <input type="text" id="openrouterModel" placeholder="google/gemini-3.8-flash">
           </label>
         </div>
 
@@ -204,6 +245,13 @@
           </label>
           <label>Model ID
             <input type="text" id="localModel" placeholder="llama3.2">
+          </label>
+          <label>Local API Key / Bearer Token (optional) <span class="badge" id="localKeyBadge">Not set</span>
+            <div class="inline-row">
+              <input type="password" id="localApiKey" placeholder="Optional Bearer token (stored in macOS Keychain)">
+              <button type="button" class="btn primary" id="saveLocalKeyBtn">Save Token</button>
+              <button type="button" class="btn" id="clearLocalKeyBtn">Clear</button>
+            </div>
           </label>
         </div>
 

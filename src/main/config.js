@@ -28,9 +28,15 @@ const DEFAULTS = {
     maxWidth: 1600,
     sources: [],
   },
+  retention: {
+    mode: "infinite", // "infinite" | "days" | "ephemeral"
+    days: 30,
+    ephemeralSeconds: 60,
+    includeMeetings: false,
+  },
   ai: {
     provider: "none", // "none" | "openrouter" | "local"
-    openrouterModel: "google/gemini-2.5-flash",
+    openrouterModel: "google/gemini-3.8-flash",
     localBaseUrl: "http://127.0.0.1:11434/v1",
     localModel: "llama3.2",
     cleanupWithAi: true,
@@ -193,9 +199,25 @@ function sanitizePatch(current, patch) {
           },
         }
       : {};
+  const retentionPatch =
+    patch.retention && typeof patch.retention === "object"
+      ? {
+          retention: {
+            ...(["infinite", "days", "ephemeral"].includes(patch.retention.mode) ? { mode: patch.retention.mode } : {}),
+            ...(typeof patch.retention.days === "number" && Number.isFinite(patch.retention.days)
+              ? { days: Math.max(1, Math.min(3650, Math.round(patch.retention.days))) }
+              : {}),
+            ...(typeof patch.retention.ephemeralSeconds === "number" && Number.isFinite(patch.retention.ephemeralSeconds)
+              ? { ephemeralSeconds: Math.max(5, Math.min(3600, Math.round(patch.retention.ephemeralSeconds))) }
+              : {}),
+            ...(patch.retention.includeMeetings !== undefined ? { includeMeetings: Boolean(patch.retention.includeMeetings) } : {}),
+          },
+        }
+      : {};
   const next = merge(current, {
     ...(patch.hotkeys && typeof patch.hotkeys === "object" ? { hotkeys: patch.hotkeys } : {}),
     ...cameraPatch,
+    ...retentionPatch,
     ...(patch.dictation && typeof patch.dictation === "object"
       ? {
           dictation: {
