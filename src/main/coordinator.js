@@ -185,6 +185,9 @@ class Coordinator {
     this._startDaemon();
     this._applyDockPolicy();
     if (this.settings.mcp.enabled) void this._startBridge();
+    if (this.settings.camera?.enabled && (!Array.isArray(this.settings.camera.sources) || this.settings.camera.sources.length === 0)) {
+      void this._autoSeedDefaultCamera();
+    }
 
     this.palette.ensure();
 
@@ -331,6 +334,23 @@ class Coordinator {
     return res;
   }
 
+  async _autoSeedDefaultCamera() {
+    if (!this.camera) return;
+    if (Array.isArray(this.settings.camera?.sources) && this.settings.camera.sources.length > 0) return;
+    const hw = await this.camera.listHardware().catch(() => []);
+    if (!hw.length) return;
+    const def = hw.find((d) => d.isDefault && d.connected !== false && !d.suspended) || hw.find((d) => d.connected !== false && !d.suspended) || hw[0];
+    if (!def) return;
+    const { defaultAliasForHardware } = require("./camera");
+    const alias = defaultAliasForHardware(def, new Set());
+    this.updateSettings({
+      camera: {
+        sources: [{ deviceId: def.id, deviceName: def.name, alias, notes: "", enabled: true }],
+        defaultDeviceId: def.id,
+      },
+    });
+  }
+
   _initTray() {
     this.tray = new SensesTray({
       dictate: () => this.child?.postMessage({ type: "dictate", action: "toggle" }),
@@ -379,6 +399,9 @@ class Coordinator {
       toggleCamera: (on) => {
         this.updateSettings({ camera: { enabled: on } });
         if (on) {
+          if (!Array.isArray(this.settings.camera?.sources) || this.settings.camera.sources.length === 0) {
+            void this._autoSeedDefaultCamera();
+          }
           void native.cameraStatus().then((st) => {
             if (st?.camera === "not-asked") return this._requestPermission("camera");
           }).catch(() => {});

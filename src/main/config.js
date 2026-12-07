@@ -22,14 +22,14 @@ const DEFAULTS = {
     enabled: true,
   },
   ear: {
-    enabled: false,
+    enabled: true,
   },
   wake: {
-    enabled: false,
+    enabled: true,
     phrase: "hey computer",
   },
   camera: {
-    enabled: false,
+    enabled: true,
     defaultSource: "",
     maxWidth: 1600,
     sources: [],

@@ -295,6 +295,7 @@ dictation.on("result", (r) => {
       }) + "\n",
       () => {},
     );
+    ensureEar().recordExternal({ text: r.text, durationSec: r.audioSec, source: "dictation" });
   }
   log(`dictation ${r.why}: ${r.audioSec?.toFixed(1)}s, stt ${r.sttMs}ms, clean ${r.cleanMs || 0}ms, ${r.reason}`);
 });
@@ -360,6 +361,9 @@ function ensureEar() {
     const hit = wake.match(entry.text, settings.wake.phrase);
     if (hit) send({ type: "wake", text: entry.text, phrase: hit.phrase, question: hit.question || "" });
   });
+  ear.on("external-utterance", (entry) => {
+    send({ type: "ear-utterance", entry, status: ear.status() });
+  });
   return ear;
 }
 
@@ -400,7 +404,12 @@ function warmSpeechIfReady() {
       applyEar();
       if (clipStore) {
         const recovered = await clipStore.recoverInterrupted({ speechWorker, cleanTranscript, onLog: log });
-        if (recovered.length) send({ type: "dictation-recovered", results: recovered });
+        if (recovered.length) {
+          for (const rec of recovered) {
+            if (rec?.text) ensureEar().recordExternal({ text: rec.text, durationSec: rec.audioSec, source: "dictation" });
+          }
+          send({ type: "dictation-recovered", results: recovered });
+        }
         if (failedStore) send({ type: "dictation-failed", failed: failedStore.list() });
       }
     })
@@ -489,6 +498,7 @@ port?.on("message", async ({ data: msg }) => {
           JSON.stringify({ at: new Date().toISOString(), text: result.text, sec: result.audioSec, typed: typed?.ok ?? false, retry: true }) + "\n",
           () => {},
         );
+        ensureEar().recordExternal({ text: result.text, durationSec: result.audioSec, source: "dictation" });
         send({ type: "dictation-failed", failed: failedStore.list() });
         send({ type: "dictated", result });
         send({ type: "reply", id: msg.id, result: { ok: true, text: result.text, typed, copiedOnly: appChanged } });

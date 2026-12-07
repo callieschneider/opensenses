@@ -284,6 +284,26 @@ class SharedEar extends EventEmitter {
     this.emit("utterance", entry);
   }
 
+  recordExternal({ text, durationSec = 0, source = "dictation" } = {}) {
+    const clean = String(text || "").trim();
+    if (!clean) return null;
+    const at = new Date().toISOString();
+    const record = { text: clean, focus: [source], source, durationSec, at };
+    this.recent.unshift(record);
+    if (this.recent.length > MAX_RECENT_UTTERANCES) this.recent.length = MAX_RECENT_UTTERANCES;
+    if (this.dataDir) {
+      try {
+        fs.mkdirSync(this.dataDir, { recursive: true });
+        fs.appendFileSync(this.jsonlFilePath(), JSON.stringify(record) + "\n");
+        fs.appendFileSync(this.logFilePath(), `${at} [${source}] ${clean.replace(/\s+/g, " ")}\n`);
+      } catch {}
+    }
+    const entry = { type: "utterance", ...record };
+    this._broadcast(entry);
+    this.emit("external-utterance", entry);
+    return record;
+  }
+
   getRecent(limit = 20) {
     return this.recent.slice(0, Math.max(1, Math.min(MAX_RECENT_UTTERANCES, limit)));
   }

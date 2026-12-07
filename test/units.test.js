@@ -80,18 +80,22 @@ test("wake: zero-training generalized phonetic matching for any user-typed wake 
 });
 
 test("config: defaults, sanitization, and hotkey conflicts", () => {
-  assert.equal(config.DEFAULTS.ear.enabled, false, "Shared Ear defaults to OFF");
-  assert.equal(config.DEFAULTS.wake.enabled, false, "Wake word defaults to OFF");
+  assert.equal(config.DEFAULTS.dictation.enabled, true, "Dictation defaults to ON");
+  assert.equal(config.DEFAULTS.palette.enabled, true, "Command Palette defaults to ON");
+  assert.equal(config.DEFAULTS.snip.enabled, true, "Snip Screen defaults to ON");
+  assert.equal(config.DEFAULTS.ear.enabled, true, "Shared Ear defaults to ON");
+  assert.equal(config.DEFAULTS.wake.enabled, true, "Wake word defaults to ON");
+  assert.equal(config.DEFAULTS.camera.enabled, true, "Cameras default to ON");
   assert.equal(config.DEFAULTS.ai.provider, "none", "AI defaults to offline-only");
   assert.deepEqual(config.conflicts(config.DEFAULTS.hotkeys), {});
   assert.deepEqual(config.conflicts({ dictate: "Command+Shift+4", palette: "Command+Space" }), {
     dictate: "macOS screenshot",
   });
   const patched = config.sanitizePatch(config.DEFAULTS, {
-    wake: { enabled: true, phrase: "hey nova" },
+    wake: { enabled: false, phrase: "hey nova" },
     ai: { provider: "openrouter", openrouterModel: "openai/gpt-4.1-mini" },
   });
-  assert.equal(patched.wake.enabled, true);
+  assert.equal(patched.wake.enabled, false);
   assert.equal(patched.wake.phrase, "hey nova");
   assert.equal(patched.ai.provider, "openrouter");
 });
@@ -356,6 +360,12 @@ test("shared-ear: Unix socket broadcasts utterances and focus state cleanly", as
   assert.ok(fs.existsSync(path.join(dir, "ear.log")), "Shared Ear must persist human-readable ear.log");
   assert.ok(fs.readFileSync(path.join(dir, "ear.log"), "utf8").includes("Hey computer check status"));
   assert.ok(fs.existsSync(path.join(dir, "ear.jsonl")), "Shared Ear must persist structured ear.jsonl");
+
+  // External dictated text also records into ear.log and ear.jsonl tagged [dictation]
+  const ear3 = new SharedEar({ socketPath: sockPath, dataDir: dir, createMic: () => fakeMic, speechWorker: fakeWorker });
+  ear3.recordExternal({ text: "Dictated sentence for the ear log", durationSec: 2.1, source: "dictation" });
+  const earLogText = fs.readFileSync(path.join(dir, "ear.log"), "utf8");
+  assert.ok(earLogText.includes("[dictation] Dictated sentence for the ear log"));
 });
 
 test("camera: config sanitization, privacy gate, allowlist isolation, offline guard, permanent archive, and serialization", async () => {
