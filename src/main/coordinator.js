@@ -7,7 +7,7 @@ const path = require("node:path");
 const config = require("./config");
 const { SecretStore } = require("./secrets");
 const { ModelManager } = require("./model-manager");
-const { readPermissions, requestPermission } = require("./permissions");
+const { readPermissions, requestPermission, resetAccessibilityEntry } = require("./permissions");
 const { wantsScreens, snipRegion, captureScreens } = require("./screen-capture");
 const { CameraManager } = require("./camera");
 const { RetentionManager } = require("./retention");
@@ -234,6 +234,7 @@ class Coordinator {
       getState: async () => this._fullState(),
       updateSettings: (patch) => this.updateSettings(patch),
       requestPermission: (kind) => this._requestPermission(kind),
+      resetAccessibility: () => this._resetAccessibility(),
       refreshPermissions: () => this._refreshPermissions(),
       downloadModel: () => this.models.download().then(() => this.models.status()),
       cancelModelDownload: () => {
@@ -333,8 +334,24 @@ class Coordinator {
   _initTray() {
     this.tray = new SensesTray({
       dictate: () => this.child?.postMessage({ type: "dictate", action: "toggle" }),
-      toggleDictation: (on) => this.updateSettings({ dictation: { enabled: on } }),
+      toggleDictation: (on) =>
+        this.updateSettings({
+          dictation: { enabled: on },
+          ...(on && !this.settings.hotkeys.dictate ? { hotkeys: { dictate: config.DEFAULTS.hotkeys.dictate } } : {}),
+        }),
       toggleDictationCleanup: (on) => this.updateSettings({ dictation: { cleanup: on } }),
+      togglePalette: (on) =>
+        this.updateSettings({
+          palette: { enabled: on },
+          ...(on && !this.settings.hotkeys.palette ? { hotkeys: { palette: config.DEFAULTS.hotkeys.palette } } : {}),
+        }),
+      toggleSnip: (on) =>
+        this.updateSettings({
+          snip: { enabled: on },
+          ...(on && !this.settings.hotkeys.snip ? { hotkeys: { snip: config.DEFAULTS.hotkeys.snip } } : {}),
+        }),
+      requestPermission: (kind) => void this._requestPermission(kind),
+      resetAccessibility: () => void this._resetAccessibility(),
       palette: () => this.palette.toggle(),
       restoreClipboard: (item) => {
         if (this.clipHistory?.restore(item)) this.hud.show("", "Copied to clipboard", 1500);
@@ -422,6 +439,11 @@ class Coordinator {
     const recentClipboard = this.clipHistory ? this.clipHistory.search("", 6) : [];
     this.tray.updateMeta({ recentMeetings, recentClipboard, hotkeyStatus: this.status.hotkeys });
     this._refreshTrayCameras();
+    void this._refreshPermissions()
+      .then((permissions) => {
+        this.tray?.updateMeta({ permissions, hotkeyStatus: this.status.hotkeys });
+      })
+      .catch(() => {});
     if (this.child) {
       void this._request({ type: "ear-recent", limit: 12 }, 3000)
         .then((res) => {
@@ -454,6 +476,8 @@ class Coordinator {
       hotkeyStatus: this.status.hotkeys,
       dictationEnabled: Boolean(this.settings.dictation.enabled),
       dictationCleanup: this.settings.dictation.cleanup !== false,
+      paletteEnabled: this.settings.palette?.enabled !== false,
+      snipEnabled: this.settings.snip?.enabled !== false,
       meetingActive: this.status.meeting?.state === "recording",
       earEnabled: Boolean(this.settings.ear.enabled),
       earStatus: this.status.ear,
@@ -575,8 +599,11 @@ class Coordinator {
     globalShortcut.unregisterAll();
     this.status.hotkeys = {};
     this.status.conflicts = config.conflicts(this.settings.hotkeys);
+    const snipOn = this.settings.snip?.enabled !== false;
     const snipAccel = this.settings.hotkeys.snip;
-    if (snipAccel && !this.status.conflicts.snip) {
+    if (!snipOn) {
+      this.status.hotkeys.snip = { accelerator: snipAccel || "", ok: false, reason: "off" };
+    } else if (snipAccel && !this.status.conflicts.snip) {
       let ok = false;
       try {
         ok = globalShortcut.register(snipAccel, () => void this.snip());
@@ -585,8 +612,9 @@ class Coordinator {
     } else {
       this.status.hotkeys.snip = { accelerator: snipAccel || "", ok: false, reason: this.status.conflicts.snip || "off" };
     }
-    if (!this.settings.hotkeys.palette) {
-      this.status.hotkeys.palette = { accelerator: "", ok: false, reason: "off" };
+    const paletteOn = this.settings.palette?.enabled !== false;
+    if (!paletteOn || !this.settings.hotkeys.palette) {
+      this.status.hotkeys.palette = { accelerator: this.settings.hotkeys.palette || "", ok: false, reason: "off" };
     } else if (this.status.conflicts.palette) {
       this.status.hotkeys.palette = { accelerator: this.settings.hotkeys.palette, ok: false, reason: `held by ${this.status.conflicts.palette}` };
     } else {
@@ -1035,9 +1063,17 @@ class Coordinator {
   async _requestPermission(kind) {
     const perms = await requestPermission(kind);
     await this._rearmIfInputGranted(perms);
-    if ((kind === "accessibility" || kind === "input") && !(perms.accessibility || perms.input) && this.settings.hotkeys.dictate) {
+    if ((kind === "accessibility" || kind === "input") && !(perms.accessibilityHelper || perms.input) && this.settings.hotkeys.dictate) {
       this._watchInputPermission();
     }
+    this.tray?.updateMeta({ permissions: perms });
+    return perms;
+  }
+
+  async _resetAccessibility() {
+    await resetAccessibilityEntry();
+    const perms = await this._requestPermission("accessibility");
+    this.settingsWin?.notify("settings:permissions-updated", perms);
     return perms;
   }
 

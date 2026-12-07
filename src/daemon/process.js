@@ -321,7 +321,7 @@ function startHotkeys() {
   if (settings.hotkeys.dictate && settings.dictation.enabled) {
     list.push({ id: "dictate", accelerator: settings.hotkeys.dictate });
   }
-  if (settings.hotkeys.palette) {
+  if (settings.hotkeys.palette && settings.palette?.enabled !== false) {
     list.push({ id: "palette", accelerator: settings.hotkeys.palette });
   }
   if (!list.length) return;

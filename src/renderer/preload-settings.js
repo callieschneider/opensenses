@@ -5,7 +5,9 @@ contextBridge.exposeInMainWorld("opensensesSettings", {
   getState: () => ipcRenderer.invoke("settings:get-state"),
   update: (patch) => ipcRenderer.invoke("settings:update", patch),
   requestPermission: (kind) => ipcRenderer.invoke("settings:request-permission", kind),
+  resetAccessibility: () => ipcRenderer.invoke("settings:reset-accessibility"),
   refreshPermissions: () => ipcRenderer.invoke("settings:refresh-permissions"),
+  setHotkeyCapture: (id) => ipcRenderer.invoke("settings:hotkey-capture", id),
   downloadModel: () => ipcRenderer.invoke("settings:model-download"),
   cancelModelDownload: () => ipcRenderer.invoke("settings:model-cancel"),
   dictList: () => ipcRenderer.invoke("settings:dict-list"),
@@ -28,7 +30,14 @@ contextBridge.exposeInMainWorld("opensensesSettings", {
   restartApp: () => ipcRenderer.invoke("settings:restart-app"),
   openExternal: (url) => ipcRenderer.send("settings:open-external", url),
   on: (channel, cb) => {
-    const allowed = ["settings:model-progress", "settings:tab", "settings:hotkeys-updated", "settings:permissions-updated", "settings:ear-updated"];
+    const allowed = [
+      "settings:model-progress",
+      "settings:tab",
+      "settings:hotkeys-updated",
+      "settings:permissions-updated",
+      "settings:ear-updated",
+      "settings:hotkey-captured",
+    ];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => cb(payload));
   },

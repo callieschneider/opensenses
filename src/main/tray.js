@@ -41,6 +41,9 @@ class SensesTray {
     this.dictationCleanup = true;
     this.dictationHud = true;
     this.handsFree = true;
+    this.paletteEnabled = true;
+    this.snipEnabled = true;
+    this.permissions = {};
     this.meetingActive = false;
     this.recentMeetings = [];
     this.recentClipboard = [];
@@ -122,6 +125,9 @@ class SensesTray {
     if (typeof meta.dictationCleanup === "boolean") this.dictationCleanup = meta.dictationCleanup;
     if (typeof meta.dictationHud === "boolean") this.dictationHud = meta.dictationHud;
     if (typeof meta.handsFree === "boolean") this.handsFree = meta.handsFree;
+    if (typeof meta.paletteEnabled === "boolean") this.paletteEnabled = meta.paletteEnabled;
+    if (typeof meta.snipEnabled === "boolean") this.snipEnabled = meta.snipEnabled;
+    if (meta.permissions) this.permissions = meta.permissions;
     if (typeof meta.meetingActive === "boolean") this.meetingActive = meta.meetingActive;
     if (Array.isArray(meta.recentMeetings)) this.recentMeetings = meta.recentMeetings;
     if (Array.isArray(meta.recentClipboard)) this.recentClipboard = meta.recentClipboard;
@@ -141,25 +147,41 @@ class SensesTray {
   _dictationMenu() {
     const h = this.handlers;
     const st = this.hotkeyStatus?.dictate;
+    const needsAx =
+      this.dictationEnabled &&
+      (st?.reason === "accessibility" || st?.reason === "input-monitoring" || (this.permissions?.accessibility === false && this.hotkeys?.dictate));
+    const needsMic = this.permissions?.mic && this.permissions.mic !== "granted";
     const badge = !this.modelReady
       ? "Model needed"
       : !this.dictationEnabled
-        ? "Off"
-        : st?.ok
-          ? `● ${fmtKey(this.hotkeys?.dictate)}`
-          : st?.reason === "accessibility" || st?.reason === "input-monitoring"
-            ? "⚠ Needs Accessibility"
-            : fmtKey(this.hotkeys?.dictate);
+        ? "○ Off"
+        : needsMic
+          ? "⚠ Grant Mic"
+          : needsAx
+            ? "⚠ Fix Accessibility"
+            : st?.ok
+              ? `● ${fmtKey(this.hotkeys?.dictate)}`
+              : fmtKey(this.hotkeys?.dictate);
 
     const sub = [
-      { label: `Shortcut: ${fmtKey(this.hotkeys?.dictate)}${st?.ok ? " (Active)" : st?.reason ? ` (${st.reason})` : ""}`, enabled: false },
-      { label: "Start / Stop Dictating Now", enabled: this.modelReady, click: () => h.dictate() },
-      { type: "separator" },
       { label: "Enable Voice Dictation", type: "checkbox", checked: this.dictationEnabled, click: (mi) => h.toggleDictation?.(Boolean(mi.checked)) },
+      { label: `Shortcut: ${fmtKey(this.hotkeys?.dictate)}${st?.ok ? " (Active)" : st?.reason ? ` (${st.reason})` : ""}`, enabled: false },
+    ];
+    if (needsMic) {
+      sub.push({ label: "⚠ Grant Microphone Permission…", click: () => h.requestPermission?.("mic") });
+    }
+    if (needsAx) {
+      sub.push(
+        { label: "⚠ Grant Accessibility Permission…", click: () => h.requestPermission?.("accessibility") },
+        { label: "Reset Stale Accessibility Entry & Re-Add…", click: () => h.resetAccessibility?.() },
+      );
+    }
+    sub.push(
+      { type: "separator" },
       { label: "Double-Tap Fn for Hands-Free", type: "checkbox", checked: this.handsFree, click: (mi) => h.toggleHandsFree(Boolean(mi.checked)) },
       { label: "Show Top-Center Status Pill", type: "checkbox", checked: this.dictationHud, click: (mi) => h.toggleDictationHud(Boolean(mi.checked)) },
       { label: "Fast Offline Cleanup", type: "checkbox", checked: this.dictationCleanup, click: (mi) => h.toggleDictationCleanup?.(Boolean(mi.checked)) },
-    ];
+    );
     if (this.failedDictations.length) {
       sub.push({ type: "separator" }, { label: "Failed Clips (click to retry)", enabled: false });
       for (const f of this.failedDictations) {
@@ -192,10 +214,11 @@ class SensesTray {
   _paletteMenu() {
     const h = this.handlers;
     const st = this.hotkeyStatus?.palette;
-    const badge = st?.ok ? `● ${fmtKey(this.hotkeys?.palette)}` : fmtKey(this.hotkeys?.palette);
+    const active = this.paletteEnabled && Boolean(this.hotkeys?.palette);
+    const badge = !active ? "○ Off" : st?.ok ? `● ${fmtKey(this.hotkeys?.palette)}` : fmtKey(this.hotkeys?.palette);
     const sub = [
-      { label: `Shortcut: ${fmtKey(this.hotkeys?.palette)}${st?.ok ? " (Active)" : ""}`, enabled: false },
-      { label: "Open Command Palette", click: () => h.palette() },
+      { label: "Enable Command Palette", type: "checkbox", checked: active, click: (mi) => h.togglePalette?.(Boolean(mi.checked)) },
+      { label: `Shortcut: ${fmtKey(this.hotkeys?.palette)}${active && st?.ok ? " (Active)" : active ? ` (${st?.reason || "inactive"})` : " (Off)"}`, enabled: false },
       { type: "separator" },
       ...(this.recentClipboard.length
         ? [
@@ -215,17 +238,18 @@ class SensesTray {
   _snipMenu() {
     const h = this.handlers;
     const st = this.hotkeyStatus?.snip;
-    const badge = st?.ok ? `● ${fmtKey(this.hotkeys?.snip)}` : fmtKey(this.hotkeys?.snip);
-    return {
-      label: `Snip & Screen · ${badge}`,
-      submenu: [
-        { label: `Shortcut: ${fmtKey(this.hotkeys?.snip)}${st?.ok ? " (Active)" : ""}`, enabled: false },
-        { label: "Snip Screen Region", click: () => h.snip() },
-        { label: "Capture All Screens to Clipboard", click: () => h.captureScreensClipboard?.() },
-        { type: "separator" },
-        { label: "Configure Shortcut & Permissions…", click: () => h.openSettings("general") },
-      ],
-    };
+    const active = this.snipEnabled && Boolean(this.hotkeys?.snip);
+    const needsScreen = active && this.permissions?.screen === false;
+    const badge = !active ? "○ Off" : needsScreen ? "⚠ Grant Screen Recording" : st?.ok ? `● ${fmtKey(this.hotkeys?.snip)}` : fmtKey(this.hotkeys?.snip);
+    const sub = [
+      { label: "Enable Snip Screen", type: "checkbox", checked: active, click: (mi) => h.toggleSnip?.(Boolean(mi.checked)) },
+      { label: `Shortcut: ${fmtKey(this.hotkeys?.snip)}${active && st?.ok ? " (Active)" : active ? ` (${st?.reason || "inactive"})` : " (Off)"}`, enabled: false },
+    ];
+    if (needsScreen || this.permissions?.screen === false) {
+      sub.push({ label: "⚠ Grant Screen Recording Permission…", click: () => h.requestPermission?.("screen") });
+    }
+    sub.push({ type: "separator" }, { label: "Configure Shortcut & Permissions…", click: () => h.openSettings("general") });
+    return { label: `Snip & Screen · ${badge}`, submenu: sub };
   }
 
   _meetingsMenu() {
@@ -315,8 +339,9 @@ class SensesTray {
 
   _camerasMenu() {
     const h = this.handlers;
+    const needsCam = this.cameraEnabled && this.permissions?.camera && this.permissions.camera !== "granted";
     return {
-      label: `Cameras (Agent Eyes) · ${this.cameraEnabled ? `● On (${this.cameraCount})` : "○ Off"}`,
+      label: `Cameras (Agent Eyes) · ${needsCam ? "⚠ Grant Camera" : this.cameraEnabled ? `● On (${this.cameraCount})` : "○ Off"}`,
       submenu: [
         {
           label: "Allow Agents to Use Cameras",
@@ -324,6 +349,7 @@ class SensesTray {
           checked: this.cameraEnabled,
           click: (mi) => h.toggleCamera?.(Boolean(mi.checked)),
         },
+        ...(needsCam ? [{ label: "⚠ Grant Camera Permission…", click: () => h.requestPermission?.("camera") }] : []),
         { type: "separator" },
         ...(this.cameraList.length
           ? this.cameraList.map((cam) => ({

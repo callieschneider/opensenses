@@ -369,35 +369,9 @@ function fmtShortcutDisplay(accel) {
     .replace(/\+/g, "");
 }
 
-function keyEventToAccelerator(e) {
-  const ignore = new Set(["Meta", "Control", "Alt", "Shift", "CapsLock", "Dead", "Unidentified"]);
-  if (ignore.has(e.key)) return null;
-  if (e.key === "Escape") return "CANCEL";
-  const mods = [];
-  if (e.ctrlKey) mods.push("Control");
-  if (e.altKey) mods.push("Option");
-  if (e.shiftKey) mods.push("Shift");
-  if (e.metaKey) mods.push("Command");
-  let key = "";
-  const code = e.code || "";
-  if (code === "Space") key = "Space";
-  else if (/^Key([A-Z])$/.test(code)) key = code.slice(3);
-  else if (/^Digit([0-9])$/.test(code)) key = code.slice(5);
-  else if (/^F([1-9]|1[0-9])$/.test(code)) key = code;
-  else if (code === "Slash") key = "/";
-  else if (code === "Period") key = ".";
-  else if (code === "Comma") key = ",";
-  else if (code === "Semicolon") key = ";";
-  else if (code === "Enter") key = "Return";
-  else if (code === "Tab") key = "Tab";
-  if (!key) return null;
-  // Function keys F1-F19 can be standalone; letters/digits/space require at least one modifier.
-  if (!/^F\d+$/.test(key) && mods.length === 0) return null;
-  return [...mods, key].join("+");
-}
-
 function stopRecordingHotkey() {
   recordingHotkeyId = null;
+  void api.setHotkeyCapture(null);
   for (const [id, recId] of [
     ["dictate", "hkDictateRec"],
     ["palette", "hkPaletteRec"],
@@ -418,6 +392,7 @@ function startRecordingHotkey(id) {
   }
   stopRecordingHotkey();
   recordingHotkeyId = id;
+  void api.setHotkeyCapture(id);
   const pillId = id === "dictate" ? "hkDictateKey" : id === "palette" ? "hkPaletteKey" : "hkSnipKey";
   const recId = id === "dictate" ? "hkDictateRec" : id === "palette" ? "hkPaletteRec" : "hkSnipRec";
   const pill = document.getElementById(pillId);
@@ -428,7 +403,8 @@ function startRecordingHotkey(id) {
     pill.classList.add("recording");
   }
   if (btn) btn.textContent = "Cancel";
-  document.getElementById("hotkeyStatusLine").textContent = "Press your key combination now (e.g. ⌥Space or ⌘⇧2), or press Esc to cancel.";
+  document.getElementById("hotkeyStatusLine").textContent =
+    "Press modifier + key now (e.g. ⌘⇧K or ⌥Space), or F1–F19. Esc cancels. For Fn or OS-held shortcuts like ⌘Space, use the Preset menu.";
 }
 
 function renderEarStatus(earInfo) {
@@ -549,6 +525,8 @@ function hydrate(st) {
   renderHotkeyStatuses(st.hotkeys, st.conflicts);
 
   document.getElementById("optDictEnabled").checked = Boolean(s.dictation.enabled);
+  document.getElementById("optPaletteEnabled").checked = s.palette?.enabled !== false && Boolean(s.hotkeys.palette);
+  document.getElementById("optSnipEnabled").checked = s.snip?.enabled !== false && Boolean(s.hotkeys.snip);
   document.getElementById("optDictCleanup").checked = s.dictation.cleanup !== false;
   document.getElementById("optHandsFree").checked = s.dictation.handsFree !== false;
   document.getElementById("optHud").checked = s.dictation.hud !== false;
@@ -603,51 +581,65 @@ document.getElementById("restartAppSideBtn").addEventListener("click", () => api
 document.getElementById("openMeetingsBtn").addEventListener("click", () => api.openFolder("meetings"));
 document.getElementById("openDataBtn").addEventListener("click", () => api.openFolder("data"));
 document.getElementById("openModelsDirBtn").addEventListener("click", () => api.openFolder("models"));
+document.getElementById("resetAxBtn").addEventListener("click", async () => {
+  const next = await api.resetAccessibility();
+  renderPermissions(next);
+});
 document.getElementById("revealAppBtn").addEventListener("click", () => api.revealApp());
 document.getElementById("refreshPermsBtn").addEventListener("click", async () => renderPermissions(await api.refreshPermissions()));
 document.getElementById("downloadModelBtn").addEventListener("click", () => void api.downloadModel().catch(() => null));
 document.getElementById("cancelModelBtn").addEventListener("click", () => void api.cancelModelDownload());
 
-document.getElementById("hkUseFnBtn").addEventListener("click", () => {
-  stopRecordingHotkey();
-  void savePatch({ hotkeys: { dictate: "Fn" }, dictation: { enabled: true } });
-});
 document.getElementById("hkDictateRec").addEventListener("click", () => startRecordingHotkey("dictate"));
 document.getElementById("hkPaletteRec").addEventListener("click", () => startRecordingHotkey("palette"));
 document.getElementById("hkSnipRec").addEventListener("click", () => startRecordingHotkey("snip"));
-document.getElementById("hkDictateClear").addEventListener("click", () => {
-  stopRecordingHotkey();
-  void savePatch({ hotkeys: { dictate: "" } });
+for (const [id, selectId] of [
+  ["dictate", "hkDictatePreset"],
+  ["palette", "hkPalettePreset"],
+  ["snip", "hkSnipPreset"],
+]) {
+  document.getElementById(selectId).addEventListener("change", (e) => {
+    const val = e.target.value;
+    e.target.value = "";
+    if (!val) return;
+    stopRecordingHotkey();
+    const enablePatch =
+      id === "dictate" ? { dictation: { enabled: true } } : id === "palette" ? { palette: { enabled: true } } : { snip: { enabled: true } };
+    void savePatch({ hotkeys: { [id]: val }, ...enablePatch });
+  });
+}
+document.getElementById("optPaletteEnabled").addEventListener("change", (e) => {
+  const on = e.target.checked;
+  void savePatch({
+    palette: { enabled: on },
+    ...(on && !state?.settings?.hotkeys?.palette ? { hotkeys: { palette: "Command+Space" } } : {}),
+  });
 });
-document.getElementById("hkPaletteClear").addEventListener("click", () => {
-  stopRecordingHotkey();
-  void savePatch({ hotkeys: { palette: "" } });
-});
-document.getElementById("hkSnipClear").addEventListener("click", () => {
-  stopRecordingHotkey();
-  void savePatch({ hotkeys: { snip: "" } });
+document.getElementById("optSnipEnabled").addEventListener("change", (e) => {
+  const on = e.target.checked;
+  void savePatch({
+    snip: { enabled: on },
+    ...(on && !state?.settings?.hotkeys?.snip ? { hotkeys: { snip: "Command+Shift+2" } } : {}),
+  });
 });
 document.getElementById("hkDefaultsBtn").addEventListener("click", () => {
   stopRecordingHotkey();
-  void savePatch({ hotkeys: { dictate: "Fn", palette: "Command+Space", snip: "Command+Shift+2" }, dictation: { enabled: true } });
+  void savePatch({
+    hotkeys: { dictate: "Fn", palette: "Command+Space", snip: "Command+Shift+2" },
+    dictation: { enabled: true },
+    palette: { enabled: true },
+    snip: { enabled: true },
+  });
 });
 document.getElementById("hkGrantAxBtn").addEventListener("click", async () => {
   const next = await api.requestPermission("accessibility");
   renderPermissions(next);
 });
+document.getElementById("hkResetAxBtn").addEventListener("click", async () => {
+  const next = await api.resetAccessibility();
+  renderPermissions(next);
+});
 document.getElementById("hkRevealAppBtn").addEventListener("click", () => api.revealApp());
-
-window.addEventListener("keydown", (e) => {
-  if (!recordingHotkeyId) return;
-  e.preventDefault();
-  e.stopPropagation();
-  const accel = keyEventToAccelerator(e);
-  if (!accel) return;
-  const targetId = recordingHotkeyId;
-  stopRecordingHotkey();
-  if (accel === "CANCEL") return;
-  void savePatch({ hotkeys: { [targetId]: accel }, ...(targetId === "dictate" ? { dictation: { enabled: true } } : {}) });
-}, true);
 
 document.getElementById("earRestartBtn").addEventListener("click", async () => {
   const st = await api.earRestart();
@@ -660,7 +652,13 @@ document.getElementById("logSourceSelect").addEventListener("change", () => void
 document.getElementById("logRefreshBtn").addEventListener("click", () => void loadLiveLog());
 document.getElementById("logOpenFileBtn").addEventListener("click", () => api.openLog(document.getElementById("logSourceSelect").value));
 
-document.getElementById("optDictEnabled").addEventListener("change", (e) => savePatch({ dictation: { enabled: e.target.checked } }));
+document.getElementById("optDictEnabled").addEventListener("change", (e) => {
+  const on = e.target.checked;
+  void savePatch({
+    dictation: { enabled: on },
+    ...(on && !state?.settings?.hotkeys?.dictate ? { hotkeys: { dictate: "Fn" } } : {}),
+  });
+});
 document.getElementById("optDictCleanup").addEventListener("change", (e) => savePatch({ dictation: { cleanup: e.target.checked } }));
 document.getElementById("optHandsFree").addEventListener("change", (e) => savePatch({ dictation: { handsFree: e.target.checked } }));
 document.getElementById("optHud").addEventListener("change", (e) => savePatch({ dictation: { hud: e.target.checked } }));
@@ -789,6 +787,29 @@ api.on("settings:permissions-updated", (perms) => {
 api.on("settings:ear-updated", (earInfo) => {
   renderEarStatus(earInfo);
   void loadEarFeed();
+});
+api.on("settings:hotkey-captured", (ev) => {
+  if (!ev || !ev.id) return;
+  const pillId = ev.id === "dictate" ? "hkDictateKey" : ev.id === "palette" ? "hkPaletteKey" : "hkSnipKey";
+  const pill = document.getElementById(pillId);
+  if (ev.cancelled) {
+    stopRecordingHotkey();
+    return;
+  }
+  if (ev.preview) {
+    if (pill) pill.textContent = fmtShortcutDisplay(ev.preview) + "…";
+    return;
+  }
+  if (ev.needsModifier) {
+    document.getElementById("hotkeyStatusLine").textContent = "Include at least one modifier key (⌘, ⌥, ⌃, or ⇧), or press F1–F19.";
+    return;
+  }
+  if (ev.accelerator) {
+    stopRecordingHotkey();
+    const enablePatch =
+      ev.id === "dictate" ? { dictation: { enabled: true } } : ev.id === "palette" ? { palette: { enabled: true } } : { snip: { enabled: true } };
+    void savePatch({ hotkeys: { [ev.id]: ev.accelerator }, ...enablePatch });
+  }
 });
 
 (async () => {

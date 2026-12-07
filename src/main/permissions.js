@@ -1,5 +1,6 @@
 // Lazy per-feature macOS TCC permission probes and System Settings deep links.
-const { shell, systemPreferences } = require("electron");
+const { execFile } = require("node:child_process");
+const { app, shell, systemPreferences } = require("electron");
 const native = require("../daemon/native");
 
 const PRIVACY_URLS = {
@@ -71,4 +72,13 @@ async function requestPermission(kind) {
   return readPermissions();
 }
 
-module.exports = { readPermissions, requestPermission, PRIVACY_URLS };
+function resetAccessibilityEntry() {
+  const bundleId = process.env.OPENSENSES_BUNDLE_ID || "dev.opensenses.app";
+  return new Promise((resolve) => {
+    execFile("/usr/bin/tccutil", ["reset", "Accessibility", bundleId], { timeout: 10000 }, (err) => {
+      resolve(!err);
+    });
+  });
+}
+
+module.exports = { readPermissions, requestPermission, resetAccessibilityEntry, PRIVACY_URLS };

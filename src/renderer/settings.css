@@ -85,6 +85,7 @@ input:focus, select:focus { border-color: var(--accent); }
 .hk-info { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 3px; }
 .hk-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .hk-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.hk-preset { padding: 5px 8px; font-size: 12px; width: 112px; }
 .kbd-pill { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 7px; background: #0f1115; border: 1px solid var(--line); color: var(--text); min-width: 74px; text-align: center; }
 .kbd-pill.off { color: var(--muted); font-weight: 500; }
 .kbd-pill.recording { border-color: var(--accent); color: var(--accent); }

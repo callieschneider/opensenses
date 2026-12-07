@@ -7,6 +7,37 @@ class SettingsWindow {
     this.handlers = handlers;
     this.win = null;
     this._ipcBound = false;
+    this._capturingHotkeyId = null;
+  }
+
+  _inputToAccelerator(input) {
+    if (input.type !== "keyDown") return null;
+    if (input.key === "Escape") return { cancelled: true };
+    const bareMods = new Set(["Meta", "Control", "Alt", "Shift", "CapsLock", "Dead", "Unidentified", "Process"]);
+    const mods = [];
+    if (input.control) mods.push("Control");
+    if (input.alt) mods.push("Option");
+    if (input.shift) mods.push("Shift");
+    if (input.meta) mods.push("Command");
+    if (bareMods.has(input.key)) {
+      return { preview: mods.join("+") };
+    }
+    const code = input.code || "";
+    let key = "";
+    if (code === "Space" || input.key === " ") key = "Space";
+    else if (/^Key([A-Z])$/.test(code)) key = code.slice(3);
+    else if (/^Digit([0-9])$/.test(code)) key = code.slice(5);
+    else if (/^F([1-9]|1[0-9])$/.test(code)) key = code;
+    else if (/^F([1-9]|1[0-9])$/.test(input.key || "")) key = input.key;
+    else if (code === "Slash") key = "/";
+    else if (code === "Period") key = ".";
+    else if (code === "Comma") key = ",";
+    else if (code === "Semicolon") key = ";";
+    else if (code === "Enter") key = "Return";
+    else if (code === "Tab") key = "Tab";
+    if (!key) return null;
+    if (!/^F\d+$/.test(key) && mods.length === 0) return { needsModifier: true };
+    return { accelerator: [...mods, key].join("+") };
   }
 
   bindIpc() {
@@ -22,7 +53,13 @@ class SettingsWindow {
     ipcMain.handle("settings:get-state", (e) => (assertSender(e), this.handlers.getState()));
     ipcMain.handle("settings:update", (e, patch) => (assertSender(e), this.handlers.updateSettings(patch)));
     ipcMain.handle("settings:request-permission", (e, kind) => (assertSender(e), this.handlers.requestPermission(kind)));
+    ipcMain.handle("settings:reset-accessibility", (e) => (assertSender(e), this.handlers.resetAccessibility()));
     ipcMain.handle("settings:refresh-permissions", (e) => (assertSender(e), this.handlers.refreshPermissions()));
+    ipcMain.handle("settings:hotkey-capture", (e, id) => {
+      assertSender(e);
+      this._capturingHotkeyId = typeof id === "string" && id ? id : null;
+      return { capturing: this._capturingHotkeyId };
+    });
     ipcMain.handle("settings:model-download", (e) => (assertSender(e), this.handlers.downloadModel()));
     ipcMain.handle("settings:model-cancel", (e) => (assertSender(e), this.handlers.cancelModelDownload()));
     ipcMain.handle("settings:dict-list", (e) => (assertSender(e), this.handlers.dictList()));
@@ -83,14 +120,41 @@ class SettingsWindow {
       event.preventDefault();
     });
     w.webContents.on("will-attach-webview", (event) => event.preventDefault());
+    w.webContents.on("before-input-event", (event, input) => {
+      if (!this._capturingHotkeyId) return;
+      if (input.type !== "keyDown") return;
+      const res = this._inputToAccelerator(input);
+      if (!res) return;
+      event.preventDefault();
+      const targetId = this._capturingHotkeyId;
+      if (res.cancelled) {
+        this._capturingHotkeyId = null;
+        this.notify("settings:hotkey-captured", { id: targetId, cancelled: true });
+      } else if (res.preview) {
+        this.notify("settings:hotkey-captured", { id: targetId, preview: res.preview });
+      } else if (res.needsModifier) {
+        this.notify("settings:hotkey-captured", { id: targetId, needsModifier: true });
+      } else if (res.accelerator) {
+        this._capturingHotkeyId = null;
+        this.notify("settings:hotkey-captured", { id: targetId, accelerator: res.accelerator });
+      }
+    });
     w.once("ready-to-show", () => {
       w.show();
       w.focus();
+    });
+    w.on("blur", () => {
+      if (this._capturingHotkeyId) {
+        const targetId = this._capturingHotkeyId;
+        this._capturingHotkeyId = null;
+        this.notify("settings:hotkey-captured", { id: targetId, cancelled: true });
+      }
     });
     w.on("focus", () => {
       this.handlers.onFocus?.();
     });
     w.on("closed", () => {
+      this._capturingHotkeyId = null;
       this.win = null;
     });
     w.loadFile(path.resolve(__dirname, "../renderer/settings.html"), { query: { tab } });

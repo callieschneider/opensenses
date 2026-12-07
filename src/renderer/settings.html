@@ -68,6 +68,7 @@
             <p class="muted">Granted lazily per feature. Accessibility covers both Fn push-to-talk and auto-paste. If macOS does not list OpenSenses automatically, click Reveal App and add it with +.</p>
           </div>
           <div class="row-actions">
+            <button type="button" class="btn" id="resetAxBtn">Reset Stale Accessibility</button>
             <button type="button" class="btn" id="revealAppBtn">Reveal App</button>
             <button type="button" class="btn" id="refreshPermsBtn">Refresh</button>
           </div>
@@ -82,49 +83,78 @@
         <div class="card-head">
           <div>
             <h2>Global Shortcuts</h2>
-            <p class="muted">Click Record to assign any key combo, or Use Fn for push-to-talk dictation.</p>
+            <p class="muted">Toggle each sense on or off, pick a preset, or click Record and press a key combo (modifier + key, or F1–F19).</p>
           </div>
           <button type="button" class="btn" id="hkDefaultsBtn">Restore Defaults</button>
         </div>
         <div class="hk-list">
           <div class="hk-row">
             <div class="hk-info">
-              <div class="hk-title"><strong>Dictate (hold or double-tap)</strong> <span class="badge" id="hkDictateBadge">Off</span></div>
+              <div class="hk-title">
+                <label class="toggle"><input type="checkbox" id="optDictEnabled"><strong>Dictate</strong></label>
+                <span class="badge" id="hkDictateBadge">Off</span>
+              </div>
               <div class="muted small">Hold to talk, or double-tap for hands-free. Tip: set macOS Keyboard → "Press 🌐 key to" → Do Nothing.</div>
             </div>
             <div class="hk-controls">
-              <span class="kbd-pill" id="hkDictateKey">Disabled</span>
-              <button type="button" class="btn" id="hkUseFnBtn">Use Fn</button>
+              <span class="kbd-pill" id="hkDictateKey">Fn</span>
+              <select class="hk-preset" id="hkDictatePreset" aria-label="Dictate shortcut preset">
+                <option value="">Preset…</option>
+                <option value="Fn">Fn (Globe)</option>
+                <option value="Control+Option+Space">⌃⌥Space</option>
+                <option value="Option+Space">⌥Space</option>
+                <option value="F19">F19</option>
+                <option value="F18">F18</option>
+              </select>
               <button type="button" class="btn" id="hkDictateRec">Record</button>
-              <button type="button" class="btn" id="hkDictateClear">Off</button>
             </div>
           </div>
           <div class="hk-row">
             <div class="hk-info">
-              <div class="hk-title"><strong>Command Palette</strong> <span class="badge" id="hkPaletteBadge">Off</span></div>
-              <div class="muted small">Search apps, files, clipboard, meetings, and senses. To use ⌘Space, disable Spotlight's ⌘Space shortcut first.</div>
+              <div class="hk-title">
+                <label class="toggle"><input type="checkbox" id="optPaletteEnabled"><strong>Command Palette</strong></label>
+                <span class="badge" id="hkPaletteBadge">Off</span>
+              </div>
+              <div class="muted small">Apps, files, clipboard, meetings, and senses. To use ⌘Space, disable Spotlight's ⌘Space shortcut first.</div>
             </div>
             <div class="hk-controls">
-              <span class="kbd-pill" id="hkPaletteKey">Disabled</span>
+              <span class="kbd-pill" id="hkPaletteKey">⌘Space</span>
+              <select class="hk-preset" id="hkPalettePreset" aria-label="Command Palette shortcut preset">
+                <option value="">Preset…</option>
+                <option value="Command+Space">⌘Space</option>
+                <option value="Option+Space">⌥Space</option>
+                <option value="Control+Option+K">⌃⌥K</option>
+                <option value="Command+Shift+K">⌘⇧K</option>
+                <option value="Control+Option+Space">⌃⌥Space</option>
+              </select>
               <button type="button" class="btn" id="hkPaletteRec">Record</button>
-              <button type="button" class="btn" id="hkPaletteClear">Off</button>
             </div>
           </div>
           <div class="hk-row">
             <div class="hk-info">
-              <div class="hk-title"><strong>Snip Screen</strong> <span class="badge" id="hkSnipBadge">Off</span></div>
+              <div class="hk-title">
+                <label class="toggle"><input type="checkbox" id="optSnipEnabled"><strong>Snip Screen</strong></label>
+                <span class="badge" id="hkSnipBadge">Off</span>
+              </div>
               <div class="muted small">Drag over any screen region to copy or ask AI.</div>
             </div>
             <div class="hk-controls">
-              <span class="kbd-pill" id="hkSnipKey">Disabled</span>
+              <span class="kbd-pill" id="hkSnipKey">⌘⇧2</span>
+              <select class="hk-preset" id="hkSnipPreset" aria-label="Snip Screen shortcut preset">
+                <option value="">Preset…</option>
+                <option value="Command+Shift+2">⌘⇧2</option>
+                <option value="Control+Option+S">⌃⌥S</option>
+                <option value="Command+Shift+S">⌘⇧S</option>
+                <option value="Control+Shift+2">⌃⇧2</option>
+              </select>
               <button type="button" class="btn" id="hkSnipRec">Record</button>
-              <button type="button" class="btn" id="hkSnipClear">Off</button>
             </div>
           </div>
         </div>
         <div class="row-actions" id="hkPermBanner" hidden>
-          <span class="err-line" id="hkPermMsg">Fn dictation needs Accessibility permission in macOS System Settings.</span>
+          <span class="err-line" id="hkPermMsg">Fn dictation needs Accessibility permission. If macOS already shows OpenSenses toggled on, click Reset Stale Entry.</span>
           <button type="button" class="btn primary" id="hkGrantAxBtn">Grant Accessibility</button>
+          <button type="button" class="btn" id="hkResetAxBtn">Reset Stale Entry</button>
           <button type="button" class="btn" id="hkRevealAppBtn">Reveal App</button>
         </div>
         <div class="muted small" id="hotkeyStatusLine"></div>
@@ -132,7 +162,6 @@
 
       <div class="card">
         <h2>Dictation &amp; Interface</h2>
-        <label class="toggle"><input type="checkbox" id="optDictEnabled"><span>Enable voice dictation</span></label>
         <label class="toggle"><input type="checkbox" id="optDictCleanup"><span>Fast offline cleanup (fillers, stutters, spoken punctuation, always-aliases)</span></label>
         <label class="toggle"><input type="checkbox" id="optHandsFree"><span>Double-tap Fn to latch hands-free recording</span></label>
         <label class="toggle"><input type="checkbox" id="optHud"><span>Show top-center dictation status pill</span></label>

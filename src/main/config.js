@@ -15,6 +15,12 @@ const DEFAULTS = {
     handsFree: true,
     holdMs: 350,
   },
+  palette: {
+    enabled: true,
+  },
+  snip: {
+    enabled: true,
+  },
   ear: {
     enabled: false,
   },
@@ -230,6 +236,12 @@ function sanitizePatch(current, patch) {
               : {}),
           },
         }
+      : {}),
+    ...(patch.palette && typeof patch.palette === "object" && patch.palette.enabled !== undefined
+      ? { palette: { enabled: Boolean(patch.palette.enabled) } }
+      : {}),
+    ...(patch.snip && typeof patch.snip === "object" && patch.snip.enabled !== undefined
+      ? { snip: { enabled: Boolean(patch.snip.enabled) } }
       : {}),
     ...(patch.ear && typeof patch.ear === "object" ? { ear: { enabled: Boolean(patch.ear.enabled) } } : {}),
     ...(patch.wake && typeof patch.wake === "object"
