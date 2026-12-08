@@ -881,19 +881,22 @@ class Coordinator {
   }
 
   async snip() {
+    this.log("snip started");
     const res = await snipRegion(this.dataDir);
-    if (res.cancelled) return null;
+    if (res.cancelled) {
+      this.log("snip cancelled");
+      return null;
+    }
     if (res.empty) {
+      this.log(`snip failed: ${res.stderr || "empty image"}`);
       this.hud.show("", "Snip returned empty · grant Screen Recording permission in Settings", 5500);
       return null;
     }
-    if (!this.isAiConfigured()) {
-      const img = nativeImage.createFromDataURL(res.image);
-      if (!img.isEmpty()) clipboard.writeImage(img);
-      this.hud.show("", "Snip copied to clipboard (configure BYOK AI in Settings to ask questions)", 3500);
-      return res.image;
-    }
-    this.palette.open({ mode: "snip", image: res.image });
+    const img = res.path ? nativeImage.createFromPath(res.path) : nativeImage.createFromDataURL(res.image);
+    if (!img.isEmpty()) clipboard.writeImage(img);
+    this.log(`snip captured ${res.width || 0}x${res.height || 0} -> ${res.path || "memory"}`);
+    // Always open the Palette Snip preview (copied to clipboard + saved path + optional AI Q&A).
+    this.palette.open({ mode: "snip", image: res.image, path: res.path || "", width: res.width || 0, height: res.height || 0 });
     return res.image;
   }
 
@@ -911,14 +914,9 @@ class Coordinator {
   async snapCamera({ source = "", caller = "palette", reason = "Command Palette snap" } = {}) {
     try {
       const shot = await this.camera.capture({ source, reason, caller });
-      if (!this.isAiConfigured()) {
-        const img = nativeImage.createFromDataURL(shot.dataUrl);
-        if (!img.isEmpty()) clipboard.writeImage(img);
-        this.palette.hide();
-        this.hud.show("", `Saved & copied camera (${shot.alias})`, 3000);
-        return shot;
-      }
-      this.palette.open({ mode: "snip", image: shot.dataUrl });
+      const img = shot.path ? nativeImage.createFromPath(shot.path) : nativeImage.createFromDataURL(shot.dataUrl);
+      if (!img.isEmpty()) clipboard.writeImage(img);
+      this.palette.open({ mode: "snip", image: shot.dataUrl, path: shot.path || "", width: shot.width || 0, height: shot.height || 0 });
       return shot;
     } catch (err) {
       this.palette.hide();
@@ -981,7 +979,7 @@ class Coordinator {
   }
 
   async _runPaletteItem(item, extra = {}) {
-    const ALLOWED_TYPES = new Set(["app", "folder", "file", "pane", "url", "clip", "copy", "calc", "action", "term", "sh", "ai", "ai-followup", "snip-send", "sense"]);
+    const ALLOWED_TYPES = new Set(["app", "folder", "file", "pane", "url", "clip", "copy", "copy-image", "calc", "action", "term", "sh", "ai", "ai-followup", "snip-send", "sense"]);
     if (!item || typeof item !== "object" || !ALLOWED_TYPES.has(item.type)) return;
     if (item.arg !== undefined && typeof item.arg !== "string") return;
     engine.extras.rememberOpen(item);
@@ -1011,6 +1009,13 @@ class Coordinator {
         this.palette.hide();
         this.hud.show("", "Copied to clipboard", 1500);
         return;
+      case "copy-image": {
+        const img = item.arg && fs.existsSync(item.arg) ? nativeImage.createFromPath(item.arg) : extra.image ? nativeImage.createFromDataURL(extra.image) : null;
+        if (img && !img.isEmpty()) clipboard.writeImage(img);
+        this.palette.hide();
+        this.hud.show("", "Copied image to clipboard", 1800);
+        return;
+      }
       case "action": {
         this.palette.hide();
         const cmd = engine.ACTION_CMDS[item.arg];

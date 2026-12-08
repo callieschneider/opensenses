@@ -22,6 +22,7 @@ const KIND = {
   file: "File",
   clip: "Clip",
   copy: "Copy",
+  "copy-image": "Snip",
   sh: "Shell",
   term: "Term",
   fill: "Slash",
@@ -74,7 +75,9 @@ function defaultPlaceholder() {
 
 function updatePreviewAndHint() {
   if (mode === "snip") {
-    foot.textContent = "↩ ask AI about this snip   ·   esc close";
+    foot.textContent = aiConfigured
+      ? "↩ ask AI or run selected action   ·   ↑↓ choose action   ·   esc close"
+      : "Copied to clipboard   ·   ↩ run selected action   ·   ↑↓ choose   ·   esc close";
     return;
   }
   if (pinnedChat || !chatThread.hidden) {
@@ -336,6 +339,20 @@ async function loadHome() {
 function run(i, extra = {}) {
   if (mode === "snip") {
     const text = q.value.trim();
+    if (i >= 0 && items[i] && (!aiConfigured || !text)) {
+      const it = items[i];
+      if (it.type === "open-ai-settings") {
+        window.opensenses.openSettings("ai");
+        window.opensenses.hide();
+        return;
+      }
+      window.opensenses.run(it, { ...extra, image });
+      return;
+    }
+    if (!aiConfigured) {
+      if (items[0]) window.opensenses.run(items[0], { image });
+      return;
+    }
     const snipImg = image;
     image = null;
     const turnId = nextTurnId();
@@ -447,13 +464,13 @@ if (MIRROR) {
       }
       window.opensenses.hide();
     } else if (e.key === "ArrowDown" || (e.key === "Tab" && !e.shiftKey && !pinnedChat && mode === "search")) {
-      if (pinnedChat || mode === "snip") return;
+      if (pinnedChat && mode !== "snip") return;
       e.preventDefault();
       navigatingList = true;
-      if (!items.length && !q.value.trim() && answer.hidden) { void loadHome(); return; }
+      if (mode === "search" && !items.length && !q.value.trim() && answer.hidden) { void loadHome(); return; }
       if (items.length) { sel = sel < 0 ? nextSelectable(0, 1) : nextSelectable(sel + 1, 1); updateSelection({ scroll: true }); }
     } else if (e.key === "ArrowUp" || (e.key === "Tab" && e.shiftKey && !pinnedChat && mode === "search")) {
-      if (pinnedChat || mode === "snip") return;
+      if (pinnedChat && mode !== "snip") return;
       e.preventDefault();
       navigatingList = true;
       if (items.length) { sel = sel < 0 ? nextSelectable(items.length - 1, -1) : nextSelectable(sel - 1, -1); updateSelection({ scroll: true }); }
@@ -499,7 +516,11 @@ if (MIRROR) {
         window.opensenses.hide();
         return;
       }
-      if (mode === "snip") { run(-1); return; }
+      if (mode === "snip") {
+        if (sel >= 0 && items[sel] && (!aiConfigured || !q.value.trim())) run(sel, { reveal: e.metaKey });
+        else run(-1);
+        return;
+      }
       if (sel < 0 && items.length) sel = nextSelectable(0, 1);
       run(sel);
     }
@@ -523,9 +544,30 @@ if (MIRROR) {
     q.value = opts.text || "";
     shot.classList.toggle("on", Boolean(image));
     if (image) { shot.dataset.src = image; shot.src = image; } else shot.dataset.src = "";
-    q.placeholder = mode === "snip" ? "Ask about this capture, or press Return" : mode === "chat" ? "Ask a follow-up…" : defaultPlaceholder();
-    items = [];
-    sel = -1;
+    q.placeholder = mode === "snip"
+      ? (aiConfigured ? "Ask AI about this capture, or choose an action below" : "Snip copied to clipboard — choose an action below or press Esc")
+      : mode === "chat"
+        ? "Ask a follow-up…"
+        : defaultPlaceholder();
+    if (mode === "snip") {
+      const dims = opts.width && opts.height ? `${opts.width}×${opts.height}` : "image";
+      items = [
+        { type: "copy-image", title: "Copy Image to Clipboard", subtitle: `Already copied (${dims}) · Return copies again & closes`, arg: opts.path || "" },
+        ...(opts.path
+          ? [
+              { type: "copy", title: "Copy File Path", subtitle: opts.path, arg: opts.path },
+              { type: "file", title: "Open Snip File", subtitle: "⌘↩ reveals in Finder", arg: opts.path },
+            ]
+          : []),
+        ...(!aiConfigured
+          ? [{ type: "open-ai-settings", title: "Configure Optional AI (BYOK)…", subtitle: "Add an API key or local model to ask questions about snips", arg: "" }]
+          : []),
+      ];
+      sel = aiConfigured ? -1 : 0;
+    } else {
+      items = [];
+      sel = -1;
+    }
     navigatingList = false;
     render();
     if (mode === "search" && q.value.trim()) void search();

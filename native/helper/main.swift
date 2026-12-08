@@ -14,31 +14,49 @@ import Foundation
 setvbuf(stdout, nil, _IOLBF, 0)
 
 func runDisplays() {
-    var count: UInt32 = 0
-    CGGetActiveDisplayList(0, nil, &count)
-    var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-    CGGetActiveDisplayList(count, &ids, &count)
+    _ = NSApplication.shared
     let main = CGMainDisplayID()
     var out: [[String: Any]] = []
-    for (i, id) in ids.enumerated() {
-        let b = CGDisplayBounds(id)
-        let name = NSScreen.screens.first {
-            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
-        }?.localizedName ?? "Display \(i + 1)"
-        out.append([
-            "id": Int(id),
-            "index": i + 1,
-            "name": name,
-            "main": id == main,
-            "x": Int(b.origin.x),
-            "y": Int(b.origin.y),
-            "w": Int(b.width),
-            "h": Int(b.height),
-        ])
+    let screens = NSScreen.screens
+    if !screens.isEmpty {
+        for (i, scr) in screens.enumerated() {
+            let num = (scr.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            let b = num != 0 ? CGDisplayBounds(num) : scr.frame
+            out.append([
+                "id": Int(num),
+                "index": i + 1,
+                "name": scr.localizedName,
+                "main": num != 0 ? (num == main) : (i == 0),
+                "x": Int(b.origin.x),
+                "y": Int(b.origin.y),
+                "w": Int(b.width),
+                "h": Int(b.height),
+            ])
+        }
+    } else {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        CGGetActiveDisplayList(count, &ids, &count)
+        for (i, id) in ids.enumerated() {
+            let b = CGDisplayBounds(id)
+            out.append([
+                "id": Int(id),
+                "index": i + 1,
+                "name": "Display \(i + 1)",
+                "main": id == main,
+                "x": Int(b.origin.x),
+                "y": Int(b.origin.y),
+                "w": Int(b.width),
+                "h": Int(b.height),
+            ])
+        }
     }
     if let data = try? JSONSerialization.data(withJSONObject: out),
        let s = String(data: data, encoding: .utf8) {
         print(s)
+    } else {
+        print("[]")
     }
 }
 

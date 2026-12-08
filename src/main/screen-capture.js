@@ -14,21 +14,24 @@ function wantsScreens(text) {
 
 function screencapture(args) {
   return new Promise((resolve) =>
-    execFile("/usr/sbin/screencapture", args, { timeout: 120000 }, (err) => resolve(!err)),
+    execFile("/usr/sbin/screencapture", args, { timeout: 120000, encoding: "utf8" }, (err, _stdout, stderr) =>
+      resolve({ ok: !err, stderr: String(stderr || "").trim() }),
+    ),
   );
 }
 
 function toJpegDataUrl(file, maxWidth = 1600) {
   let img = nativeImage.createFromPath(file);
   if (img.isEmpty()) return null;
-  const { width } = img.getSize();
-  if (width > maxWidth) img = img.resize({ width: maxWidth, quality: "good" });
+  const origSize = img.getSize();
+  if (origSize.width > maxWidth) img = img.resize({ width: maxWidth, quality: "good" });
   const base64 = img.toJPEG(82).toString("base64");
   return {
     dataUrl: `data:image/jpeg;base64,${base64}`,
     base64,
     mimeType: "image/jpeg",
     size: img.getSize(),
+    origSize,
   };
 }
 
@@ -38,17 +41,38 @@ function tmpCaptureFile(dataDir, name) {
   return path.join(dir, `${Date.now()}-${name}`);
 }
 
+function savedSnipFile(dataDir) {
+  const d = new Date();
+  const pad = (n, l = 2) => String(n).padStart(l, "0");
+  const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const stamp = `${day}T${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}-${pad(d.getMilliseconds(), 3)}`;
+  const dir = path.join(dataDir, "captures", "snips", day);
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, `${stamp}-snip.png`);
+}
+
 async function snipRegion(dataDir, { maxWidth = 1600 } = {}) {
-  const file = tmpCaptureFile(dataDir, "snip.png");
-  try {
-    await screencapture(["-i", "-x", "-o", file]);
-    if (!fs.existsSync(file)) return { cancelled: true, image: null };
-    const encoded = toJpegDataUrl(file, maxWidth);
-    if (!encoded) return { cancelled: false, empty: true, image: null };
-    return { cancelled: false, empty: false, image: encoded.dataUrl, base64: encoded.base64, mimeType: encoded.mimeType };
-  } finally {
-    fs.unlink(file, () => {});
+  const file = savedSnipFile(dataDir);
+  const run = await screencapture(["-i", "-x", "-o", file]);
+  if (!fs.existsSync(file)) {
+    const permDenied = /could not create image|declined|permission|not permitted/i.test(run.stderr || "");
+    return { cancelled: !permDenied, empty: permDenied, image: null, path: null, stderr: run.stderr };
   }
+  const encoded = toJpegDataUrl(file, maxWidth);
+  if (!encoded) {
+    fs.unlink(file, () => {});
+    return { cancelled: false, empty: true, image: null, path: null };
+  }
+  return {
+    cancelled: false,
+    empty: false,
+    path: file,
+    image: encoded.dataUrl,
+    base64: encoded.base64,
+    mimeType: encoded.mimeType,
+    width: encoded.origSize.width,
+    height: encoded.origSize.height,
+  };
 }
 
 async function captureScreens(dataDir, { display, maxWidth = 1600 } = {}) {

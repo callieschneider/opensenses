@@ -252,7 +252,7 @@ class RetentionManager {
     const removed = { camera: 0, dictations: 0, clips: 0, clipboard: 0, logs: 0, meetings: 0 };
     if (cutoff === null) return { mode: cfg.mode, cutoff: null, removed };
 
-    removed.camera = this._pruneCamera(cutoff);
+    removed.camera = this._pruneCamera(cutoff) + this._pruneSnips(cutoff);
 
     // Delegate dictation.jsonl / clips / ear.recent / failedStore pruning to the daemon
     // when it is alive so only one process writes dictation.jsonl.
@@ -318,6 +318,40 @@ class RetentionManager {
         if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
         const sub = path.join(camDir, ent.name);
         if (!isInsideReal(camDir, sub)) continue;
+        let files = [];
+        try {
+          files = fs.readdirSync(sub);
+        } catch {
+          continue;
+        }
+        for (const f of files) {
+          const full = path.join(sub, f);
+          if (!isInsideReal(sub, full)) continue;
+          try {
+            const st = fs.statSync(full);
+            if (st.isFile() && st.mtimeMs < cutoff) {
+              fs.rmSync(full, { force: true });
+              removed++;
+            }
+          } catch {}
+        }
+        try {
+          if (fs.readdirSync(sub).length === 0) fs.rmdirSync(sub);
+        } catch {}
+      }
+    } catch {}
+    return removed;
+  }
+
+  _pruneSnips(cutoff) {
+    const snipDir = path.join(this.dataDir, "captures", "snips");
+    if (!fs.existsSync(snipDir)) return 0;
+    let removed = 0;
+    try {
+      for (const ent of fs.readdirSync(snipDir, { withFileTypes: true })) {
+        if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
+        const sub = path.join(snipDir, ent.name);
+        if (!isInsideReal(snipDir, sub)) continue;
         let files = [];
         try {
           files = fs.readdirSync(sub);
