@@ -70,8 +70,8 @@ class ClipboardHistory {
 
   start() {
     if (this.timer) return;
-    this._poll();
-    this.timer = setInterval(() => this._poll(), 1200);
+    void this._poll();
+    this.timer = setInterval(() => void this._poll(), 1200);
   }
 
   stop() {
@@ -79,11 +79,57 @@ class ClipboardHistory {
     this.timer = null;
   }
 
-  _poll() {
+  async _poll() {
+    if (this._polling) return;
+    this._polling = true;
     try {
+      // Electron 45+ uses async W3C-style clipboard (has/readText/read/write with ClipboardItem).
+      const isAsyncApi = typeof this.cb.availableFormats !== "function" && typeof this.cb.has === "function";
+      if (isAsyncApi) {
+        const hasText = await this.cb.has("text/plain").catch(() => false);
+        if (hasText) {
+          const text = await this.cb.readText().catch(() => "");
+          if (text && text.trim()) {
+            if (text.length > MAX_TEXT || looksLikeSecret(text)) return;
+            const hash = "t:" + crypto.createHash("sha1").update(text).digest("hex").slice(0, 16);
+            if (hash === this.lastHash) return;
+            this.lastHash = hash;
+            this._upsert({ hash, kind: "text", text, at: Date.now() });
+            return;
+          }
+        }
+        const hasPng = await this.cb.has("image/png").catch(() => false);
+        if (hasPng && typeof this.cb.read === "function") {
+          const items = await this.cb.read().catch(() => []);
+          for (const item of items) {
+            if (!item?.types?.includes("image/png")) continue;
+            const blob = await item.getType("image/png").catch(() => null);
+            if (!blob) continue;
+            const png = Buffer.from(await blob.arrayBuffer());
+            if (!png.length || png.length > 20 * 1024 * 1024) return;
+            const hash = "i:" + crypto.createHash("sha1").update(png).digest("hex").slice(0, 16);
+            if (hash === this.lastHash) return;
+            this.lastHash = hash;
+            const imgPath = path.join(this.dir, `${hash.slice(2)}.png`);
+            if (!fs.existsSync(imgPath)) fs.writeFileSync(imgPath, png);
+            const img = this.nativeImage ? this.nativeImage.createFromBuffer(png) : null;
+            const sz = img && !img.isEmpty() ? img.getSize() : { width: 0, height: 0 };
+            this._upsert({
+              hash,
+              kind: "image",
+              text: sz.width && sz.height ? `Image (${sz.width}×${sz.height})` : "Image",
+              path: imgPath,
+              at: Date.now(),
+            });
+            return;
+          }
+        }
+        return;
+      }
+
       const formats = this.cb.availableFormats();
       if (!formats.length) return;
-      const text = this.cb.readText();
+      const text = await Promise.resolve(this.cb.readText());
       if (text && text.trim()) {
         if (text.length > MAX_TEXT || looksLikeSecret(text)) return;
         const hash = "t:" + crypto.createHash("sha1").update(text).digest("hex").slice(0, 16);
@@ -119,7 +165,10 @@ class ClipboardHistory {
         const sz = img.getSize();
         this._upsert({ hash, kind: "image", text: `Image (${sz.width}×${sz.height})`, path: imgPath, at: Date.now() });
       }
-    } catch {}
+    } catch {
+    } finally {
+      this._polling = false;
+    }
   }
 
   _upsert(entry) {
@@ -181,14 +230,23 @@ class ClipboardHistory {
   restore(item) {
     if (!item) return false;
     if (item.kind === "image" && item.path && fs.existsSync(item.path)) {
-      const img = this.nativeImage.createFromPath(item.path);
-      if (!img.isEmpty()) {
-        this.cb.writeImage(img);
-        return true;
+      if (typeof this.cb.writeImage === "function" && this.nativeImage) {
+        const img = this.nativeImage.createFromPath(item.path);
+        if (!img.isEmpty()) {
+          this.cb.writeImage(img);
+          return true;
+        }
+      } else if (typeof this.cb.write === "function") {
+        try {
+          const { ClipboardItem } = require("electron");
+          const png = fs.readFileSync(item.path);
+          void this.cb.write([new ClipboardItem({ "image/png": new Blob([png], { type: "image/png" }) })]).catch(() => {});
+          return true;
+        } catch {}
       }
     }
     if (typeof item.text === "string") {
-      this.cb.writeText(item.text);
+      void Promise.resolve(this.cb.writeText(item.text)).catch(() => {});
       return true;
     }
     return false;

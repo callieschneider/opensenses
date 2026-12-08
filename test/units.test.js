@@ -541,7 +541,7 @@ test("camera: config sanitization, privacy gate, allowlist isolation, offline gu
   assert.equal(renamed.camera.defaultSource, "bench-2");
 });
 
-test("retention: supports infinite, arbitrary days, and ephemeral handoff modes with meeting safety", () => {
+test("retention: supports infinite, arbitrary days, and ephemeral handoff modes with meeting safety", async () => {
   const { RetentionManager } = require("../src/main/retention");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensenses-ret-"));
   const camDir = path.join(dir, "captures", "camera", "2026-11-01");
@@ -658,12 +658,31 @@ test("retention: supports infinite, arbitrary days, and ephemeral handoff modes 
     writeText: () => {},
   };
   const clip = new ClipboardHistory(dir, fakeCb, null);
-  clip._poll();
+  await clip._poll();
   assert.equal(clip.items.length, 1);
   clip.pruneOlderThan(Date.now() + 10_000);
   assert.equal(clip.items.length, 0);
-  clip._poll();
+  await clip._poll();
   assert.equal(clip.items.length, 0, "ephemeral clipboard sweep must not immediately re-capture unchanged pasteboard");
+
+  // Electron 45+ async W3C clipboard API (has/readText/read without availableFormats)
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+  const asyncCb = {
+    has: async (mime) => mime === "image/png",
+    readText: async () => "",
+    read: async () => [
+      {
+        types: ["image/png"],
+        getType: async () => new Blob([pngBytes], { type: "image/png" }),
+      },
+    ],
+    writeText: async () => {},
+  };
+  const clip45 = new ClipboardHistory(fs.mkdtempSync(path.join(os.tmpdir(), "opensenses-cb45-")), asyncCb, null);
+  await clip45._poll();
+  assert.equal(clip45.items.length, 1);
+  assert.equal(clip45.items[0].kind, "image");
+  assert.ok(fs.existsSync(clip45.items[0].path));
 });
 
 test("screen-capture: screencapture resolves immediately on exit even if grandchild holds stderr pipe", async () => {

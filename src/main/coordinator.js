@@ -1,6 +1,6 @@
 // Main-process coordinator tying together settings, secrets, Parakeet model downloads,
 // the background senses utilityProcess, Command Palette, HUD, tray, Settings UI, and MCP bridge.
-const { app, clipboard, globalShortcut, nativeImage, shell, utilityProcess } = require("electron");
+const { app, clipboard, ClipboardItem, globalShortcut, nativeImage, shell, utilityProcess } = require("electron");
 const { execFile } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -50,6 +50,41 @@ class Coordinator {
     this._inputPermTimer = null;
     this.earRecent = [];
     this.status = { hotkeys: {}, conflicts: {}, daemon: null, dictation: { state: "idle", queued: 0 }, meeting: { state: "idle" }, ear: { state: "off" }, log: [] };
+  }
+
+  async _writeClipboardImage({ filePath = "", dataUrl = "" } = {}) {
+    let pngBuf = null;
+    if (filePath && fs.existsSync(filePath)) {
+      if (/\.png$/i.test(filePath)) {
+        pngBuf = fs.readFileSync(filePath);
+      } else {
+        const img = nativeImage.createFromPath(filePath);
+        if (!img.isEmpty()) pngBuf = img.toPNG();
+      }
+    }
+    if (!pngBuf && dataUrl) {
+      const img = nativeImage.createFromDataURL(dataUrl);
+      if (!img.isEmpty()) pngBuf = img.toPNG();
+    }
+    if (!pngBuf || !pngBuf.length) return false;
+    if (typeof clipboard.writeImage === "function") {
+      const img = nativeImage.createFromBuffer(pngBuf);
+      if (!img.isEmpty()) {
+        clipboard.writeImage(img);
+        return true;
+      }
+    }
+    if (typeof clipboard.write === "function" && typeof ClipboardItem === "function") {
+      await clipboard.write([new ClipboardItem({ "image/png": new Blob([pngBuf], { type: "image/png" }) })]);
+      return true;
+    }
+    return false;
+  }
+
+  _writeClipboardText(text) {
+    const s = String(text || "");
+    if (!s) return;
+    void Promise.resolve(clipboard.writeText(s)).catch(() => {});
   }
 
   log(line) {
@@ -383,8 +418,7 @@ class Coordinator {
           this.hud.show("", "Grant Screen Recording permission in Settings first", 4000);
           return;
         }
-        const img = nativeImage.createFromDataURL(shots[0].image);
-        if (!img.isEmpty()) clipboard.writeImage(img);
+        await this._writeClipboardImage({ dataUrl: shots[0].image }).catch(() => false);
         this.hud.show("", `Captured ${shots[0].name} to clipboard`, 2200);
       },
       meetingStart: () => void this._request({ type: "meeting", action: "start" }).catch(() => null),
@@ -893,9 +927,11 @@ class Coordinator {
         this.hud.show("", "Snip returned empty · grant Screen Recording permission in Settings", 5500);
         return null;
       }
-      const img = res.path ? nativeImage.createFromPath(res.path) : nativeImage.createFromDataURL(res.image);
-      if (!img.isEmpty()) clipboard.writeImage(img);
-      this.log(`snip captured ${res.width || 0}x${res.height || 0} -> ${res.path || "memory"}`);
+      const copied = await this._writeClipboardImage({ filePath: res.path, dataUrl: res.image }).catch((err) => {
+        this.log(`snip clipboard warning: ${err.message}`);
+        return false;
+      });
+      this.log(`snip captured ${res.width || 0}x${res.height || 0} (clipboard=${copied}) -> ${res.path || "memory"}`);
       // Always open the Palette Snip preview (copied to clipboard + saved path + optional AI Q&A).
       this.palette.open({ mode: "snip", image: res.image, path: res.path || "", width: res.width || 0, height: res.height || 0 });
       return res.image;
@@ -920,8 +956,7 @@ class Coordinator {
   async snapCamera({ source = "", caller = "palette", reason = "Command Palette snap" } = {}) {
     try {
       const shot = await this.camera.capture({ source, reason, caller });
-      const img = shot.path ? nativeImage.createFromPath(shot.path) : nativeImage.createFromDataURL(shot.dataUrl);
-      if (!img.isEmpty()) clipboard.writeImage(img);
+      await this._writeClipboardImage({ filePath: shot.path, dataUrl: shot.dataUrl }).catch(() => false);
       this.palette.open({ mode: "snip", image: shot.dataUrl, path: shot.path || "", width: shot.width || 0, height: shot.height || 0 });
       return shot;
     } catch (err) {
@@ -1016,8 +1051,7 @@ class Coordinator {
         this.hud.show("", "Copied to clipboard", 1500);
         return;
       case "copy-image": {
-        const img = item.arg && fs.existsSync(item.arg) ? nativeImage.createFromPath(item.arg) : extra.image ? nativeImage.createFromDataURL(extra.image) : null;
-        if (img && !img.isEmpty()) clipboard.writeImage(img);
+        await this._writeClipboardImage({ filePath: item.arg, dataUrl: extra.image }).catch(() => false);
         this.palette.hide();
         this.hud.show("", "Copied image to clipboard", 1800);
         return;
