@@ -882,22 +882,28 @@ class Coordinator {
 
   async snip() {
     this.log("snip started");
-    const res = await snipRegion(this.dataDir);
-    if (res.cancelled) {
-      this.log("snip cancelled");
+    try {
+      const res = await snipRegion(this.dataDir);
+      if (res.cancelled) {
+        this.log("snip cancelled");
+        return null;
+      }
+      if (res.empty) {
+        this.log(`snip failed: ${res.stderr || "empty image"}`);
+        this.hud.show("", "Snip returned empty · grant Screen Recording permission in Settings", 5500);
+        return null;
+      }
+      const img = res.path ? nativeImage.createFromPath(res.path) : nativeImage.createFromDataURL(res.image);
+      if (!img.isEmpty()) clipboard.writeImage(img);
+      this.log(`snip captured ${res.width || 0}x${res.height || 0} -> ${res.path || "memory"}`);
+      // Always open the Palette Snip preview (copied to clipboard + saved path + optional AI Q&A).
+      this.palette.open({ mode: "snip", image: res.image, path: res.path || "", width: res.width || 0, height: res.height || 0 });
+      return res.image;
+    } catch (err) {
+      this.log(`snip error: ${err.stack || err.message}`);
+      this.hud.show("", `Snip error: ${err.message}`, 4000);
       return null;
     }
-    if (res.empty) {
-      this.log(`snip failed: ${res.stderr || "empty image"}`);
-      this.hud.show("", "Snip returned empty · grant Screen Recording permission in Settings", 5500);
-      return null;
-    }
-    const img = res.path ? nativeImage.createFromPath(res.path) : nativeImage.createFromDataURL(res.image);
-    if (!img.isEmpty()) clipboard.writeImage(img);
-    this.log(`snip captured ${res.width || 0}x${res.height || 0} -> ${res.path || "memory"}`);
-    // Always open the Palette Snip preview (copied to clipboard + saved path + optional AI Q&A).
-    this.palette.open({ mode: "snip", image: res.image, path: res.path || "", width: res.width || 0, height: res.height || 0 });
-    return res.image;
   }
 
   async look(question = "Here is what is on my screens right now. What am I looking at?") {

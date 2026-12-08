@@ -665,3 +665,13 @@ test("retention: supports infinite, arbitrary days, and ephemeral handoff modes 
   clip._poll();
   assert.equal(clip.items.length, 0, "ephemeral clipboard sweep must not immediately re-capture unchanged pasteboard");
 });
+
+test("screen-capture: screencapture resolves immediately on exit even if grandchild holds stderr pipe", async () => {
+  const { screencapture } = require("../src/main/screen-capture");
+  const t0 = Date.now();
+  // Spawn a shell that backgrounds `sleep 5` (inheriting stderr) and exits immediately.
+  const res = await screencapture(["-c", "sleep 5 & exit 0"], { bin: "/bin/sh", timeoutMs: 3000 });
+  const elapsed = Date.now() - t0;
+  assert.equal(res.ok, true);
+  assert.ok(elapsed < 1000, `expected immediate resolve on exit, took ${elapsed}ms`);
+});
