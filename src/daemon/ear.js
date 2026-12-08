@@ -35,6 +35,9 @@ class SharedEar extends EventEmitter {
     this.wanted = false;
     this.startEpoch = 0;
     this.restartTimer = null;
+    this.stallTimer = null;
+    this.startedAt = 0;
+    this.lastAudioAt = 0;
     this.taps = new Set();
     this.recent = [];
     this.accBufs = [];
@@ -156,7 +159,30 @@ class SharedEar extends EventEmitter {
   }
 
   get active() {
-    return this.running && Boolean(this.mic) && (!("child" in this.mic) || Boolean(this.mic.child));
+    if (!this.running || !this.mic) return false;
+    if ("child" in this.mic && !this.mic.child) return false;
+    // Only let dictation tap Shared Ear if audio actually flowed within the last 3 seconds;
+    // if the ambient mic stalled (e.g. after sleep or AirPods switch), dictation opens a fresh mic.
+    return this.lastAudioAt > 0 && Date.now() - this.lastAudioAt < 3000;
+  }
+
+  _startStallWatch() {
+    clearInterval(this.stallTimer);
+    this.stallTimer = setInterval(() => {
+      if (!this.running || !this.wanted || !this.mic) return;
+      const ref = this.lastAudioAt || this.startedAt;
+      if (ref > 0 && Date.now() - ref > 6500) {
+        this.emit("error", new Error("Shared Ear mic stalled for >6.5s; restarting audio stream"));
+        void this.restart();
+      }
+    }, 3000);
+    this.stallTimer.unref?.();
+  }
+
+  async restart() {
+    if (!this.wanted) return;
+    await this.stop();
+    await this.start();
   }
 
   async start() {
@@ -175,6 +201,7 @@ class SharedEar extends EventEmitter {
       this.speechWorker.ambientStart();
       mic.onData = (buf) => {
         if (!buf || buf.length === 0) return;
+        this.lastAudioAt = Date.now();
         for (const tap of this.taps) {
           try {
             tap(buf);
@@ -224,6 +251,8 @@ class SharedEar extends EventEmitter {
       }
       this.mic = mic;
       this.running = true;
+      this.startedAt = Date.now();
+      this._startStallWatch();
       this.emit("state", "listening");
     } catch (err) {
       mic.onData = null;
@@ -241,6 +270,10 @@ class SharedEar extends EventEmitter {
     this.startEpoch++;
     clearTimeout(this.restartTimer);
     this.restartTimer = null;
+    clearInterval(this.stallTimer);
+    this.stallTimer = null;
+    this.startedAt = 0;
+    this.lastAudioAt = 0;
     this.running = false;
     this.starting = false;
     this.accBufs = [];

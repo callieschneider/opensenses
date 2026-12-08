@@ -210,6 +210,10 @@ function createMicCapture() {
         if (pcm.length === 0) {
           cancelStream();
           if (live) log(`mic returned 0 bytes: ready=${live.meta.ready} dur=${live.meta.durationMs}ms code=${live.meta.exitCode}`);
+          else {
+            log("shared ear tap returned 0 bytes; restarting shared ear mic");
+            if (ear?.wanted) void ear.restart().catch(() => {});
+          }
         } else if (streamOpened && !streamCancelled) {
           flushStreamBytes(true);
           pcmStreamIds.set(pcm, streamId);

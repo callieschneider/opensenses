@@ -10,11 +10,13 @@ func runMic() {
     var engine = AVAudioEngine()
     var stopped = false
     var buffersReceived = 0
+    var lastBufferAt: CFAbsoluteTime = 0
+    var lastRecoverAt: CFAbsoluteTime = 0
+    var consecutiveFails = 0
     var phase: Double = 0
     var lastSample: Float = 0
     var primed = false
     var readyEmitted = false
-    var recoveryCount = 0
 
     func writePcm16(_ samples: [Float], rate: Double) {
         guard !samples.isEmpty, rate > 0 else { return }
@@ -163,6 +165,8 @@ func runMic() {
             lock.lock()
             if !stopped {
                 buffersReceived += 1
+                lastBufferAt = CFAbsoluteTimeGetCurrent()
+                consecutiveFails = 0
                 writePcm16(mono, rate: rate)
             }
             lock.unlock()
@@ -174,6 +178,7 @@ func runMic() {
             let devName = AVCaptureDevice.default(for: .audio)?.localizedName ?? "unknown"
             lock.lock()
             readyEmitted = true
+            lastBufferAt = CFAbsoluteTimeGetCurrent()
             lock.unlock()
             emitErr([
                 "event": eventName,
@@ -188,34 +193,57 @@ func runMic() {
         }
     }
 
+    func triggerRecovery(reason: String) {
+        let now = CFAbsoluteTimeGetCurrent()
+        lock.lock()
+        let okToTry = !stopped && readyEmitted && (now - lastRecoverAt) >= 0.8
+        if okToTry { lastRecoverAt = now }
+        lock.unlock()
+        guard okToTry else { return }
+        if attachAndStart(eventName: reason, freshEngine: true) {
+            return
+        }
+        lock.lock()
+        consecutiveFails += 1
+        let fails = consecutiveFails
+        lock.unlock()
+        if fails >= 3 {
+            emitErr(["event": "error", "reason": "recovery-exhausted", "message": "Audio engine failed to recover after device change or sleep."])
+            exit(4)
+        }
+    }
+
     let cfgObserver = NotificationCenter.default.addObserver(
         forName: .AVAudioEngineConfigurationChange,
         object: nil,
         queue: nil
     ) { _ in
-        DispatchQueue.main.async {
-            lock.lock()
-            let shouldRecover = !stopped && readyEmitted && recoveryCount < 4
-            if shouldRecover { recoveryCount += 1 }
-            lock.unlock()
-            if shouldRecover {
-                _ = attachAndStart(eventName: "reconfig", freshEngine: true)
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            triggerRecovery(reason: "reconfig")
         }
     }
     _ = cfgObserver
 
+    var watchdogTimer: DispatchSourceTimer? = nil
     let start = {
         guard attachAndStart(eventName: "ready", freshEngine: false) else { exit(2) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+        // Continuous stall watchdog: if CoreAudio stops delivering buffers after sleep/wake
+        // or an AirPods/Bluetooth profile switch, rebuild AVAudioEngine automatically.
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.5)
+        timer.setEventHandler {
+            let now = CFAbsoluteTimeGetCurrent()
             lock.lock()
-            let stalled = !stopped && buffersReceived == 0 && recoveryCount < 4
-            if stalled { recoveryCount += 1 }
+            let initialStall = !stopped && readyEmitted && buffersReceived == 0 && (now - lastBufferAt) >= 0.8
+            let midStreamStall = !stopped && readyEmitted && buffersReceived > 0 && (now - lastBufferAt) >= 3.5
             lock.unlock()
-            if stalled {
-                _ = attachAndStart(eventName: "watchdog-restart", freshEngine: true)
+            if initialStall || midStreamStall {
+                triggerRecovery(reason: "stall-recovery")
             }
         }
+        timer.resume()
+        watchdogTimer = timer
+        _ = watchdogTimer
     }
 
     exitOnStdinClose {
@@ -223,8 +251,10 @@ func runMic() {
         stopped = true
         let active = readyEmitted
         lock.unlock()
-        if active {
-            DispatchQueue.main.sync {
+        DispatchQueue.main.sync {
+            watchdogTimer?.cancel()
+            watchdogTimer = nil
+            if active {
                 engine.inputNode.removeTap(onBus: 0)
                 engine.stop()
             }

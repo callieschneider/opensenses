@@ -361,11 +361,18 @@ test("shared-ear: Unix socket broadcasts utterances and focus state cleanly", as
   assert.ok(fs.readFileSync(path.join(dir, "ear.log"), "utf8").includes("Hey computer check status"));
   assert.ok(fs.existsSync(path.join(dir, "ear.jsonl")), "Shared Ear must persist structured ear.jsonl");
 
-  // External dictated text also records into ear.log and ear.jsonl tagged [dictation]
+  // Stale mic guard: ear.active stays false until real audio arrives, and turns false if stalled >3s
   const ear3 = new SharedEar({ socketPath: sockPath, dataDir: dir, createMic: () => fakeMic, speechWorker: fakeWorker });
+  await ear3.start();
+  assert.equal(ear3.active, false, "ear.active must be false before real audio buffers arrive");
+  fakeMic.onData(Buffer.alloc(320));
+  assert.equal(ear3.active, true, "ear.active turns true once audio flows");
+  ear3.lastAudioAt = Date.now() - 4000;
+  assert.equal(ear3.active, false, "ear.active turns false when mic stalls so dictation opens a fresh mic");
   ear3.recordExternal({ text: "Dictated sentence for the ear log", durationSec: 2.1, source: "dictation" });
   const earLogText = fs.readFileSync(path.join(dir, "ear.log"), "utf8");
   assert.ok(earLogText.includes("[dictation] Dictated sentence for the ear log"));
+  await ear3.close();
 });
 
 test("camera: config sanitization, privacy gate, allowlist isolation, offline guard, permanent archive, and serialization", async () => {
