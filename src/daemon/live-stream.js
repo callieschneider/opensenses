@@ -1,12 +1,17 @@
 // Progressive live transcription stream: runs Silero VAD on 200ms incoming mic chunks
 // and decodes completed speech segments in the background so hotkey release only decodes the tail.
 const speech = require("./speech");
+const { isIncompleteClause, stitchChunks } = require("./punctuation");
 
-const { RATE, VAD_WINDOW, PAD_START_MS, PAD_END_MS, toFloat, concatParts, findQuietCut, recognize, transcribe, isNoise } = speech;
-const LIVE_MIN_SILENCE_SEC = 0.45;
-const LIVE_MAX_SPEECH_SEC = 20;
-const LIVE_MIN_FLUSH_SAMPLES = Math.round(4.5 * RATE);
-const LIVE_ROLLING_WINDOW_SAMPLES = 35 * RATE;
+const { RATE, VAD_WINDOW, PAD_START_MS, PAD_END_MS, MAX_CHUNK_SAMPLES, toFloat, concatParts, findQuietCut, recognize, transcribe, isNoise } = speech;
+const LIVE_MIN_SILENCE_SEC = 0.85;
+const LIVE_MAX_SPEECH_SEC = 24;
+const LIVE_MIN_FLUSH_SAMPLES = Math.round(12 * RATE);
+const LIVE_SILENCE_FLUSH_SAMPLES = Math.round(6 * RATE);
+const LIVE_SILENCE_TRIGGER_SAMPLES = Math.round(1.6 * RATE);
+const LIVE_HARD_FLUSH_SAMPLES = Math.round(22 * RATE);
+const LIVE_HOLD_RECHECK_SAMPLES = Math.round(4 * RATE);
+const LIVE_ROLLING_WINDOW_SAMPLES = 40 * RATE;
 
 const liveVadPool = [];
 
@@ -42,6 +47,8 @@ class LiveTranscriptionStream {
     this.texts = [];
     this.chunks = 0;
     this.streamedChunks = 0;
+    this.heldBoundaries = 0;
+    this._lastHoldCheckLen = 0;
     this.bgVadMs = 0;
     this.bgSttMs = 0;
     this._tailSttMs = 0;
@@ -80,21 +87,37 @@ class LiveTranscriptionStream {
     }
   }
 
-  _flushPending(isBackground) {
+  _flushPending(isBackground, force = false, minSamples = LIVE_MIN_FLUSH_SAMPLES) {
     if (!this.pendingParts.length) return;
+    if (isBackground && !force && this.pendingLen < minSamples) return;
+    if (
+      isBackground &&
+      !force &&
+      this.pendingLen < LIVE_HARD_FLUSH_SAMPLES &&
+      this.pendingLen - this._lastHoldCheckLen < LIVE_HOLD_RECHECK_SAMPLES
+    ) {
+      return;
+    }
     const merged = concatParts(this.pendingParts);
-    this.pendingParts = [];
-    this.pendingLen = 0;
     const t0 = Date.now();
     const text = recognize(merged);
     const dt = Date.now() - t0;
-    this.chunks += 1;
-    if (isBackground) {
-      this.streamedChunks += 1;
-      this.bgSttMs += dt;
-    } else {
-      this._tailSttMs += dt;
+    if (isBackground) this.bgSttMs += dt;
+    else this._tailSttMs += dt;
+
+    // Hold mid-clause pauses while under the hard chunk cap so Parakeet decodes
+    // the finished sentence in one pass instead of dropping a fake period.
+    if (isBackground && !force && this.pendingLen < LIVE_HARD_FLUSH_SAMPLES && isIncompleteClause(text)) {
+      this.heldBoundaries += 1;
+      this._lastHoldCheckLen = this.pendingLen;
+      return;
     }
+
+    this.pendingParts = [];
+    this.pendingLen = 0;
+    this._lastHoldCheckLen = 0;
+    this.chunks += 1;
+    if (isBackground) this.streamedChunks += 1;
     if (text) this.texts.push(text);
   }
 
@@ -136,13 +159,16 @@ class LiveTranscriptionStream {
       }
 
       if (piece && piece.length > 0) {
+        if (!isFinal && this.pendingLen > 0 && this.pendingLen + piece.length > MAX_CHUNK_SAMPLES) {
+          this._flushPending(true, true);
+        }
         this.pendingParts.push(piece);
         this.pendingLen += piece.length;
         this.speechSamples += piece.length;
         this.lastEmitted = Math.max(this.lastEmitted, end);
       }
       if (!isFinal && this.pendingLen >= LIVE_MIN_FLUSH_SAMPLES) {
-        this._flushPending(true);
+        this._flushPending(true, this.pendingLen >= LIVE_HARD_FLUSH_SAMPLES);
       }
     }
   }
@@ -173,6 +199,13 @@ class LiveTranscriptionStream {
       }
       this.vadRemainder = off < combined.length ? combined.slice(off) : new Float32Array(0);
       this._drainVad(false);
+      if (
+        this.pendingLen >= LIVE_SILENCE_FLUSH_SAMPLES &&
+        this.totalSamples - this.lastEmitted >= LIVE_SILENCE_TRIGGER_SAMPLES &&
+        this.pendingLen > this._lastHoldCheckLen
+      ) {
+        this._flushPending(true, false, LIVE_SILENCE_FLUSH_SAMPLES);
+      }
       const sttSpent = this.bgSttMs - bgSttBefore;
       this.bgVadMs += Math.max(0, Date.now() - t0 - sttSpent);
       this._pruneRing();
@@ -212,7 +245,7 @@ class LiveTranscriptionStream {
       this.vad.flush();
       this._drainVad(true);
       const t1 = Date.now();
-      this._flushPending(false);
+      this._flushPending(false, true);
       const tailVadMs = t1 - t0;
       const tailSttMs = this._tailSttMs;
       if (this.speechSamples === 0) {
@@ -223,13 +256,14 @@ class LiveTranscriptionStream {
           speechSec: 0,
           chunks: 0,
           streamedChunks: 0,
+          heldBoundaries: this.heldBoundaries,
           vadMs: tailVadMs,
           sttMs: 0,
           bgVadMs: this.bgVadMs,
           bgSttMs: this.bgSttMs,
         };
       }
-      const text = this.texts.join(" ").trim();
+      const text = stitchChunks(this.texts);
       const noise = !text || (this.chunks === 1 && isNoise(text));
       return {
         text: noise ? "" : text,
@@ -238,6 +272,7 @@ class LiveTranscriptionStream {
         speechSec: this.speechSamples / RATE,
         chunks: this.chunks,
         streamedChunks: this.streamedChunks,
+        heldBoundaries: this.heldBoundaries,
         vadMs: tailVadMs,
         sttMs: tailSttMs,
         bgVadMs: this.bgVadMs,

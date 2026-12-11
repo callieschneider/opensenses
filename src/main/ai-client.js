@@ -128,6 +128,8 @@ async function cleanDictationWithAi({
   text,
   matchedTerms = [],
   frontApp = "",
+  fieldMode = "prose",
+  smartFormatting = true,
   fetchImpl = globalThis.fetch,
   timeoutMs = 3500,
 }) {
@@ -138,12 +140,22 @@ async function cleanDictationWithAi({
     .map((t) => `- "${t.canonical}" (heard as: ${(t.aliases || []).join(", ") || "similar spelling"}${t.notes ? `; context: ${t.notes}` : ""})`)
     .join("\n");
 
+  const safeMeta = (s, max) => String(s || "").replace(/[\r\n\t<>]+/g, " ").trim().slice(0, max);
   const systemPrompt = [
     "You clean up raw voice dictation transcripts.",
     "Preserve the speaker's exact wording, tone, and meaning. Do not add, paraphrase, or answer the text.",
-    "Only fix: (1) spoken punctuation commands when clearly intended as punctuation (comma, period, colon, semicolon, new line, new paragraph), and (2) exact canonical spellings from the dictionary below when they fit the sentence context.",
+    "Fix: (1) spoken punctuation commands when clearly intended as punctuation (comma, period, colon, semicolon, new line, new paragraph), (2) false mid-sentence pause periods and sentence-start capitalization, and (3) exact canonical spellings from the dictionary below when they fit context.",
+    smartFormatting
+      ? "Keep formatted numbers, dollar/cent prices ($20, $1.98), money slang without $ (200 bucks, 25 grand), and compact units (15°, 30 TB, 5 GHz, 17.7%, 14 min, 2 sec); leave plain 0-9 prose counts as words."
+      : "",
+    smartFormatting && fieldMode === "numeric"
+      ? "Active input is a strict numeric box: if the speaker dictated a number/price/measurement, return ONLY bare digits with optional minus/decimal and no trailing period."
+      : "",
+    smartFormatting && fieldMode === "digits"
+      ? "Active input is a digits/code box: return ONLY digits (and '-' if dash was spoken) with no trailing period."
+      : "",
     "Return ONLY the cleaned transcript text, with no quotes or explanation.",
-    frontApp ? `Active app: ${frontApp}` : "",
+    frontApp ? `Active app (metadata): ${JSON.stringify(safeMeta(frontApp, 80))}` : "",
     glossary ? `Dictionary candidates:\n${glossary}` : "",
   ]
     .filter(Boolean)

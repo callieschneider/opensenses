@@ -36,6 +36,7 @@ const activeMics = new Set();
 const speechWorker = new SpeechWorker();
 const paster = new native.Paster();
 const pcmStreamIds = new WeakMap();
+const pcmFieldContext = new WeakMap();
 const seqStreamIds = new Map();
 const mainRequests = new Map();
 
@@ -69,22 +70,27 @@ function earRelease() {
   if (activeCaptureCount === 0) ear?.setFocus("opensenses", false);
 }
 
-async function cleanTranscript(rawText) {
-  if (!rawText || dryType || settings?.dictation?.cleanup === false) {
-    return { text: rawText, ms: 0, mode: "off", appliedTerms: [] };
+async function cleanTranscript(rawText, fieldContext = null) {
+  if (!rawText || dryType) {
+    return { text: rawText, ms: 0, mode: "off", appliedTerms: [], suppressTrailingSpace: false, fieldMode: "prose" };
+  }
+  if (settings?.dictation?.cleanup === false && settings?.dictation?.smartFormatting === false) {
+    return { text: rawText, ms: 0, mode: "off", appliedTerms: [], suppressTrailingSpace: false, fieldMode: "prose" };
   }
   const timeoutMs = Math.min(12000, 4500 + Math.ceil(rawText.length / 1000) * 800);
-  const reply = await requestMain({ type: "clean-dictation", rawText }, timeoutMs);
+  const reply = await requestMain({ type: "clean-dictation", rawText, fieldContext }, timeoutMs);
   if (reply && typeof reply.cleanedText === "string" && reply.cleanedText.trim()) {
     return {
       text: reply.cleanedText.trim(),
       ms: typeof reply.ms === "number" ? reply.ms : 0,
       mode: reply.mode || "local",
       appliedTerms: reply.appliedTerms || [],
+      suppressTrailingSpace: Boolean(reply.suppressTrailingSpace),
+      fieldMode: reply.fieldMode || "prose",
       fallback: reply.fallback,
     };
   }
-  return { text: rawText, ms: 0, mode: "local", appliedTerms: [], fallback: "ipc-timeout" };
+  return { text: rawText, ms: 0, mode: "local", appliedTerms: [], suppressTrailingSpace: false, fieldMode: "prose", fallback: "ipc-timeout" };
 }
 
 function createMicCapture() {
@@ -97,6 +103,7 @@ function createMicCapture() {
     };
   }
   const streamId = nextLiveStreamId++;
+  let fieldPromise = null;
   let live = null;
   let untap = null;
   let tapChunks = [];
@@ -163,6 +170,7 @@ function createMicCapture() {
         acquired = true;
         earAcquire();
       }
+      fieldPromise = native.available() ? native.focusedField().catch(() => null) : Promise.resolve(null);
       if (!streamCancelled) {
         streamOpened = true;
         speechWorker.streamStart(streamId);
@@ -214,9 +222,22 @@ function createMicCapture() {
             log("shared ear tap returned 0 bytes; restarting shared ear mic");
             if (ear?.wanted) void ear.restart().catch(() => {});
           }
-        } else if (streamOpened && !streamCancelled) {
-          flushStreamBytes(true);
-          pcmStreamIds.set(pcm, streamId);
+        } else {
+          if (streamOpened && !streamCancelled) {
+            flushStreamBytes(true);
+            pcmStreamIds.set(pcm, streamId);
+          }
+          if (fieldPromise) {
+            let fieldTimer = null;
+            const field = await Promise.race([
+              fieldPromise,
+              new Promise((r) => {
+                fieldTimer = setTimeout(() => r(null), 60);
+              }),
+            ]);
+            if (fieldTimer) clearTimeout(fieldTimer);
+            if (field && typeof field === "object" && field.ok !== false) pcmFieldContext.set(pcm, field);
+          }
         }
         return pcm;
       } finally {
@@ -251,7 +272,8 @@ const dictation = new Dictation({
       stt = await speechWorker.transcribe(pcm);
     }
     if (!stt.text) return stt;
-    const cleaned = await cleanTranscript(stt.text);
+    const fieldContext = pcm && typeof pcm === "object" ? pcmFieldContext.get(pcm) || null : null;
+    const cleaned = await cleanTranscript(stt.text, fieldContext);
     return {
       ...stt,
       rawText: stt.text,
@@ -259,11 +281,13 @@ const dictation = new Dictation({
       cleanMs: cleaned.ms,
       cleanMode: cleaned.mode,
       cleanApplied: cleaned.appliedTerms,
+      suppressTrailingSpace: Boolean(cleaned.suppressTrailingSpace),
+      fieldMode: cleaned.fieldMode || "prose",
       ...(cleaned.fallback ? { cleanFallback: cleaned.fallback } : {}),
     };
   },
-  type: async (text) => {
-    const out = /\s$/.test(text) ? text : `${text} `;
+  type: async (text, meta) => {
+    const out = meta?.suppressTrailingSpace || /\s$/.test(text) ? text : `${text} `;
     return dryType ? { ok: true, dry: true } : paster.paste(out);
   },
   onSound: (kind) => {
@@ -301,7 +325,8 @@ dictation.on("result", (r) => {
     );
     ensureEar().recordExternal({ text: r.text, durationSec: r.audioSec, source: "dictation" });
   }
-  log(`dictation ${r.why}: ${r.audioSec?.toFixed(1)}s, stt ${r.sttMs}ms, clean ${r.cleanMs || 0}ms, ${r.reason}`);
+  const fieldInfo = r.fieldMode && r.fieldMode !== "prose" ? `, field=${r.fieldMode}` : "";
+  log(`dictation ${r.why}: ${r.audioSec?.toFixed(1)}s, stt ${r.sttMs}ms, clean ${r.cleanMs || 0}ms${fieldInfo}, ${r.reason}`);
 });
 dictation.on("error", (err, meta) => {
   if (meta?.seq) {
@@ -482,8 +507,8 @@ port?.on("message", async ({ data: msg }) => {
           send({ type: "reply", id: msg.id, result: { ok: false, reason: stt?.reason || "no-speech" } });
           break;
         }
-        const cleaned = await cleanTranscript(stt.text);
-        const out = /\s$/.test(cleaned.text) ? cleaned.text : `${cleaned.text} `;
+        const cleaned = await cleanTranscript(stt.text, msg.fieldContext || null);
+        const out = cleaned.suppressTrailingSpace || /\s$/.test(cleaned.text) ? cleaned.text : `${cleaned.text} `;
         let appChanged = false;
         if (!dryType && msg.expectedBundleId) {
           const frontNow = await native.frontApp().catch(() => null);

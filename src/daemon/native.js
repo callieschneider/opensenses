@@ -261,6 +261,7 @@ const inputRequest = () => runJson(["input-request"]);
 const systemAudioStatus = () => runJson(["system-audio-status"]);
 const systemAudioRequest = () => runJson(["system-audio-request"], undefined, 65000);
 const frontApp = () => runJson(["frontapp"]);
+const focusedField = () => runJson(["focused-field"], undefined, 800);
 const displays = () =>
   new Promise((resolve) =>
     execFile(HELPER, ["displays"], { encoding: "utf8", timeout: 5000 }, (_err, out) => {
@@ -322,6 +323,7 @@ module.exports = {
   systemAudioStatus,
   systemAudioRequest,
   frontApp,
+  focusedField,
   displays,
   cameras,
   cameraCapture,

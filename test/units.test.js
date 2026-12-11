@@ -185,6 +185,89 @@ test("dictionary: offline deterministic cleanup, CRUD persistence, and tight pho
   assert.equal(reloaded.list().length, 2);
   assert.equal(reloaded.remove("TypeScript"), true);
   assert.equal(reloaded.list().length, 1);
+
+  // Offline number, pricing, slang, compact unit, and field-aware formatting
+  const pPrice = dict.planCleanup(
+    "Testing twenty and thirty dollar price points, six hundred ninety eight and three hundred and forty nine dollar orders, a dollar? And ninety eight cents, a dollar fifty, two hundred bucks, 25 grand, five gigahertz, fifteen degrees, thirty terabytes, twelve millimeters, six inches, fourteen minutes, two seconds, and three people.",
+  );
+  assert.equal(pPrice.needsLlm, false);
+  assert.equal(
+    pPrice.localText,
+    "Testing $20 and $30 price points, $698 and $349 orders, $1.98, $1.50, 200 bucks, 25 grand, 5 GHz, 15°, 30 TB, 12 mm, 6 in, 14 min, 2 sec, and three people.",
+  );
+
+  // Glued-$ fix preserves ISO currency codes; ranges never sum; ordinals & idioms guarded
+  assert.equal(dict.planCleanup("We've got$10 pricing and US$10 or A$50.").localText, "We've got $10 pricing and US$10 or A$50.");
+  assert.equal(
+    dict.planCleanup("Between five and ten people came, between twenty and thirty bucks, on the twenty second of December with two degrees in physics.").localText,
+    "Between five and 10 people came, between 20 and 30 bucks, on the twenty second of December with two degrees in physics.",
+  );
+
+  // Focused numeric & digits boxes skip LLM and suppress trailing space
+  const pNum = dict.planCleanup("Thirty five point five dollars.", {
+    fieldContext: { role: "AXTextField", parentRole: "AXIncrementor" },
+  });
+  assert.equal(pNum.needsLlm, false);
+  assert.equal(pNum.fieldMode, "numeric");
+  assert.equal(pNum.localText, "35.5");
+  assert.equal(pNum.suppressTrailingSpace, true);
+
+  const pDigits = dict.planCleanup("Five oh three double five zero one.", {
+    fieldContext: { role: "AXTextField", label: "Phone number" },
+  });
+  assert.equal(pDigits.needsLlm, false);
+  assert.equal(pDigits.fieldMode, "digits");
+  assert.equal(pDigits.localText, "5035501");
+  assert.equal(pDigits.suppressTrailingSpace, true);
+
+  // Single-line field vs multiline prose bare-number behavior
+  assert.equal(dict.planCleanup("Five.", { fieldContext: { role: "AXTextField" } }).localText, "5");
+  assert.equal(dict.planCleanup("Five.", { fieldContext: { role: "AXTextField" } }).suppressTrailingSpace, true);
+  assert.equal(dict.planCleanup("Five.", { fieldContext: { role: "AXTextArea" } }).localText, "Five.");
+  assert.equal(dict.planCleanup("Five.", { fieldContext: { role: "AXTextArea" } }).suppressTrailingSpace, false);
+
+  // Pause-period repair, chunk stitching, and sentence capitalization with code/brand/abbrev guards
+  const { isIncompleteClause, stitchChunks, repairPausePunctuationAndCasing } = require("../src/daemon/punctuation");
+  assert.equal(isIncompleteClause("I need to pause for."), true);
+  assert.equal(isIncompleteClause("I will."), false);
+  assert.equal(stitchChunks(["I need to pause for.", "a second."]), "I need to pause for a second.");
+  assert.equal(stitchChunks(["making it do this, but.", "We need to address it."]), "making it do this, but we need to address it.");
+  assert.equal(stitchChunks(["Are they going straight?", "to post."]), "Are they going straight to post?");
+  assert.equal(stitchChunks(["and then", "Alice called me."]), "and then Alice called me.");
+  assert.equal(
+    dict.planCleanup("That needs to be fixed. Um the cars look good.").localText,
+    "That needs to be fixed. The cars look good.",
+  );
+  assert.equal(repairPausePunctuationAndCasing("one. two. three"), "One. Two. Three");
+  assert.equal(repairPausePunctuationAndCasing("Ph.D. last year in Jan. fifth at five. p.m. sharp."), "Ph.D. last year in Jan. fifth at five. p.m. sharp.");
+  assert.equal(repairPausePunctuationAndCasing("Ask Dr. Lee. he knows"), "Ask Dr. Lee. He knows");
+  assert.equal(repairPausePunctuationAndCasing("pay $20 now."), "Pay $20 now.");
+  assert.equal(repairPausePunctuationAndCasing("x = 5"), "x = 5");
+  assert.equal(repairPausePunctuationAndCasing("open the file. readme.md is ready."), "Open the file. readme.md is ready.");
+
+  // Lowercase mode="always" dictionary terms stay lowercase at clip start
+  const lowerDict = new LocalDictionary(null);
+  lowerDict.upsert({ canonical: "mytool", aliases: ["my tool"], mode: "always", category: "technical" });
+  const pLower = lowerDict.planCleanup("my tool is running.");
+  assert.equal(pLower.localText, "mytool is running.");
+  assert.equal(pLower.needsLlm, false);
+
+  // H1-H3 & M1-M2 review regressions: number pairs, 2000-2009 years, sentence boundaries, labelled prose inputs
+  assert.equal(dict.planCleanup("that will be three thirty and I paid seven forty five in the nineteen eighties.").localText, "That will be three thirty and I paid seven forty five in the nineteen eighties.");
+  assert.equal(dict.planCleanup("it costs three thirty dollars.").localText, "It costs three thirty dollars.");
+  assert.equal(dict.planCleanup("Back in two thousand and eight we shipped two thousand and five books.").localText, "Back in 2008 we shipped 2,005 books.");
+  assert.equal(dict.planCleanup("just give me a second. um no wait").localText, "Just give me a second. No wait");
+  assert.equal(dict.planCleanup("give me a second. the phone is ringing").localText, "Give me a second. The phone is ringing");
+  assert.equal(dict.planCleanup("We need three. the rest can wait until Friday").localText, "We need three. The rest can wait until Friday");
+  assert.equal(dict.planCleanup("Four.", { fieldContext: { role: "AXTextField", label: "Name" } }).localText, "Four.");
+
+  // Linear-time bounds on 24-item lists, 200KB single token, and 20k repeated scales/sentences
+  const t0 = performance.now();
+  dict.planCleanup(Array(24).fill("twenty five").join(" and ") + " items");
+  repairPausePunctuationAndCasing("a".repeat(200_000));
+  dict.planCleanup("hundred and one ".repeat(20_000));
+  repairPausePunctuationAndCasing("one. two. ".repeat(20_000));
+  assert.ok(performance.now() - t0 < 500, "must stay strictly linear");
 });
 
 test("history & clipboard secret filter", () => {

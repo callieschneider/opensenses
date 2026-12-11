@@ -262,7 +262,12 @@ class Dictation extends EventEmitter {
         }
         const result = tr.result;
         if (result.text) {
-          result.typed = await this.typeFn(result.text, { seq, queued: Math.max(0, this._pendingCount - 1) });
+          result.typed = await this.typeFn(result.text, {
+            seq,
+            queued: Math.max(0, this._pendingCount - 1),
+            suppressTrailingSpace: Boolean(result.suppressTrailingSpace),
+            fieldMode: result.fieldMode || "prose",
+          });
         }
         donePending();
         this.emit("result", result);

@@ -528,6 +528,7 @@ function hydrate(st) {
   document.getElementById("optPaletteEnabled").checked = s.palette?.enabled !== false && Boolean(s.hotkeys.palette);
   document.getElementById("optSnipEnabled").checked = s.snip?.enabled !== false && Boolean(s.hotkeys.snip);
   document.getElementById("optDictCleanup").checked = s.dictation.cleanup !== false;
+  document.getElementById("optDictSmartFormat").checked = s.dictation.smartFormatting !== false;
   document.getElementById("optHandsFree").checked = s.dictation.handsFree !== false;
   document.getElementById("optHud").checked = s.dictation.hud !== false;
   document.getElementById("optDock").checked = Boolean(s.ui.showDockIcon);
@@ -660,6 +661,7 @@ document.getElementById("optDictEnabled").addEventListener("change", (e) => {
   });
 });
 document.getElementById("optDictCleanup").addEventListener("change", (e) => savePatch({ dictation: { cleanup: e.target.checked } }));
+document.getElementById("optDictSmartFormat").addEventListener("change", (e) => savePatch({ dictation: { smartFormatting: e.target.checked } }));
 document.getElementById("optHandsFree").addEventListener("change", (e) => savePatch({ dictation: { handsFree: e.target.checked } }));
 document.getElementById("optHud").addEventListener("change", (e) => savePatch({ dictation: { hud: e.target.checked } }));
 document.getElementById("optDock").addEventListener("change", (e) => savePatch({ ui: { showDockIcon: e.target.checked } }));

@@ -5,6 +5,8 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { escapeRegex, lettersOnly, phoneticKey, levenshtein } = require("./phonetics");
+const { formatDictationNumbers, classifyFieldContext } = require("./itn");
+const { repairPausePunctuationAndCasing, PAUSE_PREV_DANGLING } = require("./punctuation");
 
 const STUTTER_WORDS = new Set([
   "i", "we", "you", "they", "he", "she", "it", "the", "a", "an", "to", "in", "on", "at",
@@ -18,10 +20,11 @@ function capitalizeFirst(s) {
   return s ? s.replace(/^([a-z])/, (m) => m.toUpperCase()) : s;
 }
 
-function cleanLocalText(rawText) {
+function cleanLocalText(rawText, opts = {}) {
   const input = String(rawText || "").trim();
   if (!input) return "";
-  const startedUpper = /^[A-Z]/.test(input);
+  const capitalizeStart = opts.capitalizeStart !== false;
+  const preserveLowerWords = opts.preserveLowerWords instanceof Set ? opts.preserveLowerWords : null;
   let out = input;
 
   const literalPrefix =
@@ -36,8 +39,16 @@ function cleanLocalText(rawText) {
     next ? `.${next.slice(0, -1)}${next.slice(-1).toUpperCase()}` : ".",
   );
 
-  out = out.replace(/^(?:um+|uh+|hmm+|hm+)(?:,\s*|\s+)+/gi, "");
-  out = out.replace(/([.!?]\s+)(?:um+|uh+|hmm+|hm+)(?:,\s*|\s+)+([a-z]?)/gi, (_, sep, next) => sep + (next ? next.toUpperCase() : ""));
+  out = out.replace(/^(?:(?:um+|uh+|hmm+|hm+)(?:,\s*|\s+)+)+/gi, "");
+  out = out.replace(
+    /(?<![A-Za-z0-9'’)-])([A-Za-z0-9'’)-]+)([.!?]\s+)(?:(?:um+|uh+|hmm+|hm+)(?:,\s*|\s+)+)+([a-z])?/gi,
+    (_, prevWord, sep, nextChar) => {
+      if (!nextChar) return prevWord + sep;
+      const prevLow = prevWord.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9'-]+$/g, "");
+      const keepLower = sep.startsWith(".") && PAUSE_PREV_DANGLING.has(prevLow);
+      return prevWord + sep + (keepLower ? nextChar : nextChar.toUpperCase());
+    },
+  );
   out = out.replace(/,\s*\b(?:um+|uh+|hmm+|hm+)\b\s*,/gi, ",");
   out = out.replace(/(?:,\s*|\s+)\b(?:um+|uh+|hmm+|hm+)\b(?=[.!?,;:]|$)/gi, "");
   out = out.replace(/\b(?:um+|uh+|hmm+|hm+)\b(?:,\s*|\s+)/gi, "");
@@ -46,7 +57,7 @@ function cleanLocalText(rawText) {
     out = out.replace(/\b([A-Za-z][A-Za-z']*)\s+\1\b/gi, (match, w, offset, str) => {
       const low = w.toLowerCase();
       if (!STUTTER_WORDS.has(low)) return match;
-      if (low === "is" && /\bit\s+$/i.test(str.slice(0, offset))) return match;
+      if (low === "is" && /\bit\s+$/i.test(str.slice(Math.max(0, offset - 12), offset))) return match;
       return w;
     });
     out = out.replace(/\b([A-Za-z][A-Za-z']*),\s+\1\b/gi, (match, w) => (STUTTER_WORDS.has(w.toLowerCase()) ? w : match));
@@ -61,8 +72,7 @@ function cleanLocalText(rawText) {
     .trim();
 
   if (!out) return input;
-  if (startedUpper) out = capitalizeFirst(out);
-  return out;
+  return repairPausePunctuationAndCasing(out, { capitalizeStart, preserveLowerWords });
 }
 
 function normalizeTerm(entry) {
@@ -170,12 +180,40 @@ class LocalDictionary {
     return { text: out, applied: [...applied] };
   }
 
-  cleanLocal(rawText) {
+  lowercaseCanonicals() {
+    const out = new Set();
+    for (const t of this.terms) {
+      if (!t || t.muted || !t.canonical) continue;
+      const first = String(t.canonical).trim().split(/\s+/)[0] || "";
+      if (/^[a-z]/.test(first)) out.add(first.toLowerCase());
+    }
+    return out;
+  }
+
+  cleanLocal(rawText, opts = {}) {
     const input = String(rawText || "").trim();
-    if (!input) return { text: "", applied: [], changed: false };
+    const fieldMode = opts.fieldMode || classifyFieldContext(opts.fieldContext);
+    if (!input) {
+      return { text: "", preItnText: "", applied: [], changed: false, suppressTrailingSpace: false, fieldMode };
+    }
     const aliased = this.applyOfflineAliases(input);
-    const cleaned = cleanLocalText(aliased.text);
-    return { text: cleaned, applied: aliased.applied, changed: cleaned !== input };
+    const cleaned = cleanLocalText(aliased.text, {
+      capitalizeStart: fieldMode === "prose",
+      preserveLowerWords: this.lowercaseCanonicals(),
+    });
+    const formatted = formatDictationNumbers(cleaned, {
+      fieldMode,
+      fieldContext: opts.fieldContext,
+      enabled: opts.smartFormatting !== false,
+    });
+    return {
+      text: formatted.text,
+      preItnText: cleaned,
+      applied: aliased.applied,
+      changed: formatted.text !== input,
+      suppressTrailingSpace: Boolean(formatted.suppressTrailingSpace),
+      fieldMode: formatted.fieldMode,
+    };
   }
 
   matchCandidates(rawText, maxMatches = 12) {
@@ -289,15 +327,37 @@ class LocalDictionary {
     return hits.slice(0, maxMatches).map((h) => h.term);
   }
 
-  planCleanup(rawText) {
-    const local = this.cleanLocal(rawText);
+  planCleanup(rawText, opts = {}) {
+    const local = this.cleanLocal(rawText, opts);
     if (!local.text) {
-      return { localText: "", applied: [], changed: false, needsLlm: false, matchedTerms: [], matchedCanonicals: [] };
+      return {
+        localText: "",
+        applied: [],
+        changed: false,
+        needsLlm: false,
+        matchedTerms: [],
+        matchedCanonicals: [],
+        suppressTrailingSpace: false,
+        fieldMode: local.fieldMode,
+      };
     }
-    const matched = this.matchCandidates(local.text);
+    if (local.suppressTrailingSpace && (local.fieldMode === "numeric" || local.fieldMode === "digits")) {
+      return {
+        localText: local.text,
+        applied: local.applied,
+        changed: local.changed,
+        needsLlm: false,
+        matchedTerms: [],
+        matchedCanonicals: [],
+        suppressTrailingSpace: true,
+        fieldMode: local.fieldMode,
+      };
+    }
+    const inspectText = local.preItnText || local.text;
+    const matched = this.matchCandidates(inspectText);
     const hasAmbiguousSpokenPunct =
       /(?<!\b(?:a|an|the|my|your|our|their|this|that|these|those|no|any|one|every|each|some)\s+)\b(?:comma|period|colon|semicolon|new paragraph|new line)\b/i.test(
-        local.text,
+        inspectText,
       );
     return {
       localText: local.text,
@@ -306,8 +366,10 @@ class LocalDictionary {
       needsLlm: matched.length > 0 || hasAmbiguousSpokenPunct,
       matchedTerms: matched,
       matchedCanonicals: matched.map((t) => t.canonical),
+      suppressTrailingSpace: local.suppressTrailingSpace,
+      fieldMode: local.fieldMode,
     };
   }
 }
 
-module.exports = { LocalDictionary, cleanLocalText, phoneticKey, levenshtein };
+module.exports = { LocalDictionary, cleanLocalText, formatDictationNumbers, classifyFieldContext, phoneticKey, levenshtein };

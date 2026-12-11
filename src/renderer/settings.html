@@ -162,7 +162,8 @@
 
       <div class="card">
         <h2>Dictation &amp; Interface</h2>
-        <label class="toggle"><input type="checkbox" id="optDictCleanup"><span>Fast offline cleanup (fillers, stutters, spoken punctuation, always-aliases)</span></label>
+        <label class="toggle"><input type="checkbox" id="optDictCleanup"><span>Fast offline cleanup (fillers, stutters, pause periods, capitalization, always-aliases)</span></label>
+        <label class="toggle"><input type="checkbox" id="optDictSmartFormat"><span>Offline number, price, compact unit &amp; numeric-box formatting</span></label>
         <label class="toggle"><input type="checkbox" id="optHandsFree"><span>Double-tap Fn to latch hands-free recording</span></label>
         <label class="toggle"><input type="checkbox" id="optHud"><span>Show top-center dictation status pill</span></label>
         <label class="toggle"><input type="checkbox" id="optDock"><span>Show OpenSenses in the macOS Dock</span></label>
@@ -333,7 +334,7 @@
 
     <section class="tab-panel" data-panel="ai" hidden>
       <h1>Optional AI (Bring Your Own Key)</h1>
-      <p class="lead">OpenSenses works 100% offline with AI set to None. Configure OpenRouter or a local Ollama / LM Studio endpoint only if you want inline Command Palette Q&amp;A, Snip-and-Ask, Look-at-Screens, or context-aware dictionary cleanup.</p>
+      <p class="lead">OpenSenses works 100% offline with AI set to None. Configure OpenRouter or a local Ollama / LM Studio endpoint only if you want inline Command Palette Q&amp;A, Snip-and-Ask, Look-at-Screens, or context-aware dictionary cleanup (when AI cleanup is enabled, the active app name and input field type are sent with the transcript).</p>
 
       <div class="card">
         <div class="field-stack">

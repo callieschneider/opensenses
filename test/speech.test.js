@@ -56,10 +56,10 @@ test("speech: >100s continuous speech chunks safely within ONNX memory limits", 
 
 test("speech: progressive live stream decodes pauses in background and handles errors cleanly", { skip: skipReason }, () => {
   const { pcm } = speech.readWav(fixture("dictation.wav"));
-  const pause = Math.round(0.7 * speech.RATE);
+  const pause = Math.round(1.0 * speech.RATE);
   const stride = pcm.length + pause;
-  const multi = new Int16Array(stride * 4);
-  for (let i = 0; i < 4; i++) multi.set(pcm, i * stride);
+  const multi = new Int16Array(stride * 5);
+  for (let i = 0; i < 5; i++) multi.set(pcm, i * stride);
 
   const stream = createLiveStream();
   const frameSize = Math.round(0.2 * speech.RATE);
@@ -71,7 +71,19 @@ test("speech: progressive live stream decodes pauses in background and handles e
   assert.ok(r.streamedChunks >= 1, `expected >=1 background-streamed chunks, got ${r.streamedChunks}`);
   assert.ok(r.bgSttMs > 0);
   const hits = (r.text.toLowerCase().match(/friday/g) || []).length;
-  assert.equal(hits, 4, `expected all 4 utterances transcribed, got ${hits}: ${r.text}`);
+  assert.equal(hits, 5, `expected all 5 utterances transcribed, got ${hits}: ${r.text}`);
+
+  // Short 0.6s thinking pause stays inside one unified pass instead of splitting mid-sentence.
+  const shortPause = Math.round(0.6 * speech.RATE);
+  const shortMulti = new Int16Array((pcm.length + shortPause) * 2);
+  shortMulti.set(pcm, 0);
+  shortMulti.set(pcm, pcm.length + shortPause);
+  const sShort = createLiveStream();
+  for (let off = 0; off < shortMulti.length; off += frameSize) {
+    sShort.push(shortMulti.subarray(off, Math.min(off + frameSize, shortMulti.length)));
+  }
+  const sr = sShort.finish();
+  assert.equal(sr.chunks, 1, `expected 1 unified chunk across 0.6s pause, got ${sr.chunks}`);
 
   const broken = createLiveStream();
   broken.vad = { acceptWaveform() { throw new Error("boom-vad"); }, isEmpty: () => true, reset() {} };

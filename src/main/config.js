@@ -11,6 +11,7 @@ const DEFAULTS = {
   dictation: {
     enabled: true,
     cleanup: true,
+    smartFormatting: true,
     hud: true,
     handsFree: true,
     holdMs: 350,
@@ -229,6 +230,7 @@ function sanitizePatch(current, patch) {
           dictation: {
             ...(patch.dictation.enabled !== undefined ? { enabled: Boolean(patch.dictation.enabled) } : {}),
             ...(patch.dictation.cleanup !== undefined ? { cleanup: Boolean(patch.dictation.cleanup) } : {}),
+            ...(patch.dictation.smartFormatting !== undefined ? { smartFormatting: Boolean(patch.dictation.smartFormatting) } : {}),
             ...(patch.dictation.hud !== undefined ? { hud: Boolean(patch.dictation.hud) } : {}),
             ...(patch.dictation.handsFree !== undefined ? { handsFree: Boolean(patch.dictation.handsFree) } : {}),
             ...(typeof patch.dictation.holdMs === "number"

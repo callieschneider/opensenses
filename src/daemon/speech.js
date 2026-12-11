@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const wav = require("./wav");
+const { stitchChunks } = require("./punctuation");
 
 const { RATE, PAD_START_MS, PAD_END_MS, MAX_CHUNK_SAMPLES, toFloat, concatParts, sliceLongPcm } = wav;
 const VAD_WINDOW = 512;
@@ -189,11 +190,11 @@ function recognizeOne(int16) {
 function recognize(int16) {
   if (int16.length === 0) return "";
   if (int16.length <= MAX_RECOGNIZE_SAMPLES) return recognizeOne(int16);
-  return sliceLongPcm(int16, MAX_CHUNK_SAMPLES)
-    .map((c) => recognizeOne(c))
-    .filter(Boolean)
-    .join(" ")
-    .trim();
+  return stitchChunks(
+    sliceLongPcm(int16, MAX_CHUNK_SAMPLES)
+      .map((c) => recognizeOne(c))
+      .filter(Boolean),
+  );
 }
 
 const HALLUCINATIONS = new Set(["", "you", "thank you", "thanks for watching", "bye", "the", "uh", "um", "hmm", "mm"]);
@@ -210,7 +211,7 @@ function transcribe(int16, { skipVad = false } = {}) {
   }
   const chunks = trimmed.chunks && trimmed.chunks.length ? trimmed.chunks : [trimmed.pcm];
   const texts = chunks.map((c) => recognize(c)).filter((t) => t && (!skipVad || !isNoise(t)));
-  const text = texts.join(" ").trim();
+  const text = stitchChunks(texts);
   const t2 = Date.now();
   const noise = !text || (chunks.length === 1 && isNoise(text));
   return {

@@ -4,7 +4,7 @@
 //   camera-status | camera-request | cameras | camera-capture --device <id> --out <path>
 //   screen-status | screen-request | input-status | input-request
 //   system-audio-status | system-audio-request | trust [--prompt]
-//   hotkeys '<json>' | paste | paster | displays | frontapp
+//   hotkeys '<json>' | paste | paster | displays | frontapp | focused-field
 import AVFoundation
 import AppKit
 import ApplicationServices
@@ -58,6 +58,102 @@ func runDisplays() {
     } else {
         print("[]")
     }
+}
+
+func axStringAttr(_ el: AXUIElement, _ attr: String, maxLen: Int = 160) -> String {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(el, attr as CFString, &value) == .success, let v = value else { return "" }
+    if let s = v as? String {
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.count > maxLen ? String(trimmed.prefix(maxLen)) : trimmed
+    }
+    if let arr = v as? [String] {
+        let joined = arr.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.count > maxLen ? String(joined.prefix(maxLen)) : joined
+    }
+    return ""
+}
+
+func runFocusedField() {
+    let app = NSWorkspace.shared.frontmostApplication
+    let appName = app?.localizedName ?? ""
+    let bundleId = app?.bundleIdentifier ?? ""
+    let pid = app?.processIdentifier ?? 0
+    var out: [String: Any] = [
+        "appName": appName,
+        "bundleId": bundleId,
+        "pid": Int(pid),
+        "trusted": AXIsProcessTrusted(),
+    ]
+    guard AXIsProcessTrusted(), pid > 0 else {
+        emit(out)
+        return
+    }
+    let appEl = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(appEl, 0.08)
+
+    var winRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+       let winObj = winRef, CFGetTypeID(winObj) == AXUIElementGetTypeID() {
+        let winEl = winObj as! AXUIElement
+        AXUIElementSetMessagingTimeout(winEl, 0.08)
+        let wt = axStringAttr(winEl, kAXTitleAttribute as String, maxLen: 200)
+        if !wt.isEmpty { out["windowTitle"] = wt }
+    }
+
+    // Read focused input metadata only — never read the input's AXValue.
+    var focusRef: CFTypeRef?
+    let sysEl = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(sysEl, 0.08)
+    if AXUIElementCopyAttributeValue(sysEl, kAXFocusedUIElementAttribute as CFString, &focusRef) != .success || focusRef == nil {
+        _ = AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &focusRef)
+    }
+    guard let fObj = focusRef, CFGetTypeID(fObj) == AXUIElementGetTypeID() else {
+        emit(out)
+        return
+    }
+    let el = fObj as! AXUIElement
+    AXUIElementSetMessagingTimeout(el, 0.08)
+
+    let role = axStringAttr(el, kAXRoleAttribute as String, maxLen: 64)
+    let subrole = axStringAttr(el, kAXSubroleAttribute as String, maxLen: 64)
+    let roleDesc = axStringAttr(el, kAXRoleDescriptionAttribute as String, maxLen: 96)
+    let title = axStringAttr(el, kAXTitleAttribute as String, maxLen: 120)
+    let desc = axStringAttr(el, kAXDescriptionAttribute as String, maxLen: 120)
+    let placeholder = axStringAttr(el, "AXPlaceholderValue", maxLen: 120)
+    let help = axStringAttr(el, kAXHelpAttribute as String, maxLen: 120)
+    let domId = axStringAttr(el, "AXDOMIdentifier", maxLen: 120)
+
+    if !role.isEmpty { out["role"] = role }
+    if !subrole.isEmpty { out["subrole"] = subrole }
+    if !roleDesc.isEmpty { out["roleDescription"] = roleDesc }
+    if !title.isEmpty { out["title"] = title }
+    if !desc.isEmpty { out["description"] = desc }
+    if !placeholder.isEmpty { out["placeholder"] = placeholder }
+    if !help.isEmpty { out["help"] = help }
+    if !domId.isEmpty { out["domId"] = domId }
+
+    var parentRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+       let pObj = parentRef, CFGetTypeID(pObj) == AXUIElementGetTypeID() {
+        let pEl = pObj as! AXUIElement
+        AXUIElementSetMessagingTimeout(pEl, 0.05)
+        let pRole = axStringAttr(pEl, kAXRoleAttribute as String, maxLen: 64)
+        if !pRole.isEmpty { out["parentRole"] = pRole }
+    }
+
+    var labelRef: CFTypeRef?
+    if AXUIElementCopyAttributeValue(el, kAXTitleUIElementAttribute as CFString, &labelRef) == .success,
+       let lObj = labelRef, CFGetTypeID(lObj) == AXUIElementGetTypeID() {
+        let lEl = lObj as! AXUIElement
+        AXUIElementSetMessagingTimeout(lEl, 0.05)
+        let lRole = axStringAttr(lEl, kAXRoleAttribute as String, maxLen: 64)
+        var lbl = lRole == "AXStaticText" ? axStringAttr(lEl, kAXValueAttribute as String, maxLen: 120) : ""
+        if lbl.isEmpty { lbl = axStringAttr(lEl, kAXTitleAttribute as String, maxLen: 120) }
+        if !lbl.isEmpty { out["label"] = lbl }
+    }
+
+    emit(out)
 }
 
 func runFrontApp() {
@@ -122,8 +218,10 @@ case "displays":
     runDisplays()
 case "frontapp":
     runFrontApp()
+case "focused-field":
+    runFocusedField()
 default:
-    let usage = "usage: opensenses-helper mic|mic-status|mic-request|screen-status|screen-request|input-status|input-request|system-audio-status|system-audio-request|hotkeys <json>|paste|paster|trust [--prompt]|displays|frontapp\n"
+    let usage = "usage: opensenses-helper mic|mic-status|mic-request|screen-status|screen-request|input-status|input-request|system-audio-status|system-audio-request|hotkeys <json>|paste|paster|trust [--prompt]|displays|frontapp|focused-field\n"
     FileHandle.standardError.write(usage.data(using: .utf8)!)
     exit(64)
 }

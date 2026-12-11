@@ -20,7 +20,7 @@ const { BridgeServer } = require("./bridge-server");
 const engine = require("../palette/engine");
 const { ClipboardHistory } = require("../palette/clipboard");
 const { searchFiles } = require("../palette/filesearch");
-const { LocalDictionary } = require("../daemon/dictionary");
+const { LocalDictionary, formatDictationNumbers, classifyFieldContext } = require("../daemon/dictionary");
 const { loadRecentDictations, searchDictations } = require("../daemon/history");
 const { listMeetings, readMeeting, searchMeetings } = require("../daemon/meeting");
 const native = require("../daemon/native");
@@ -737,30 +737,78 @@ class Coordinator {
     return false;
   }
 
-  async _cleanDictation(rawText) {
+  async _cleanDictation(rawText, fieldContext = null) {
     const t0 = Date.now();
+    const smartFormatting = this.settings.dictation.smartFormatting !== false;
+    const fieldMode = classifyFieldContext(fieldContext);
     if (this.settings.dictation.cleanup === false) {
-      return { cleanedText: rawText, appliedTerms: [], ms: 0, mode: "off" };
+      if (!smartFormatting) {
+        return { cleanedText: rawText, appliedTerms: [], suppressTrailingSpace: false, fieldMode, ms: 0, mode: "off" };
+      }
+      const formatted = formatDictationNumbers(rawText, { fieldMode, fieldContext, enabled: true });
+      return {
+        cleanedText: formatted.text,
+        appliedTerms: [],
+        suppressTrailingSpace: Boolean(formatted.suppressTrailingSpace),
+        fieldMode: formatted.fieldMode,
+        ms: Date.now() - t0,
+        mode: "local",
+      };
     }
-    const plan = this.dictionary.planCleanup(rawText);
+    const plan = this.dictionary.planCleanup(rawText, { fieldContext, smartFormatting });
     if (!plan.needsLlm || !this.isAiConfigured() || this.settings.ai.cleanupWithAi === false) {
-      return { cleanedText: plan.localText, appliedTerms: plan.applied, ms: Date.now() - t0, mode: "local" };
+      return {
+        cleanedText: plan.localText,
+        appliedTerms: plan.applied,
+        suppressTrailingSpace: Boolean(plan.suppressTrailingSpace),
+        fieldMode: plan.fieldMode,
+        ms: Date.now() - t0,
+        mode: "local",
+      };
     }
     try {
-      const front = await Promise.race([native.frontApp().catch(() => null), new Promise((r) => setTimeout(() => r(null), 60))]);
+      let resolvedField = fieldContext && typeof fieldContext === "object" ? fieldContext : null;
+      if (!resolvedField) {
+        let timer = null;
+        resolvedField = await Promise.race([
+          native.focusedField().catch(() => null),
+          new Promise((r) => {
+            timer = setTimeout(() => r(null), 60);
+          }),
+        ]);
+        if (timer) clearTimeout(timer);
+      }
+      const effectiveFieldMode = resolvedField ? classifyFieldContext(resolvedField) : plan.fieldMode;
       const aiText = await aiClient.cleanDictationWithAi({
         aiConfig: this.settings.ai,
         apiKey: this.getApiKey(),
         localApiKey: this.getLocalApiKey(),
         text: plan.localText,
         matchedTerms: plan.matchedTerms,
-        frontApp: front?.name || "",
+        frontApp: resolvedField?.appName || resolvedField?.name || "",
+        fieldMode: effectiveFieldMode,
+        smartFormatting,
       });
       if (aiText) {
-        return { cleanedText: aiText, appliedTerms: plan.matchedCanonicals, ms: Date.now() - t0, mode: "ai" };
+        return {
+          cleanedText: aiText,
+          appliedTerms: plan.matchedCanonicals,
+          suppressTrailingSpace: Boolean(plan.suppressTrailingSpace),
+          fieldMode: effectiveFieldMode,
+          ms: Date.now() - t0,
+          mode: "ai",
+        };
       }
     } catch {}
-    return { cleanedText: plan.localText, appliedTerms: plan.applied, ms: Date.now() - t0, mode: "local", fallback: "ai-fallback" };
+    return {
+      cleanedText: plan.localText,
+      appliedTerms: plan.applied,
+      suppressTrailingSpace: Boolean(plan.suppressTrailingSpace),
+      fieldMode: plan.fieldMode,
+      ms: Date.now() - t0,
+      mode: "local",
+      fallback: "ai-fallback",
+    };
   }
 
   _onDaemonMessage(msg) {
@@ -836,7 +884,10 @@ class Coordinator {
         }
         break;
       case "clean-dictation":
-        void this._cleanDictation(String(msg.rawText || "")).then((res) => {
+        void this._cleanDictation(
+          String(msg.rawText || ""),
+          msg.fieldContext && typeof msg.fieldContext === "object" ? msg.fieldContext : null,
+        ).then((res) => {
           this.child?.postMessage({ type: "clean-reply", id: msg.id, ...res });
         });
         break;
@@ -893,10 +944,21 @@ class Coordinator {
 
   async _retryFailedDictation(failureId) {
     this.tray?.setRetrying(failureId);
-    const frontBefore = await native.frontApp().catch(() => null);
     this.hud.show("working", "Retrying dictation…");
+    const [frontBefore, fieldBefore] = await Promise.all([
+      native.frontApp().catch(() => null),
+      native.focusedField().catch(() => null),
+    ]);
     try {
-      const res = await this._request({ type: "retry-dictation", failureId, expectedBundleId: frontBefore?.bundleId || "" }, 60000);
+      const res = await this._request(
+        {
+          type: "retry-dictation",
+          failureId,
+          expectedBundleId: frontBefore?.bundleId || fieldBefore?.bundleId || "",
+          fieldContext: fieldBefore && fieldBefore.ok !== false ? fieldBefore : null,
+        },
+        60000,
+      );
       if (res?.ok) {
         if (res.copiedOnly && res.text) {
           clipboard.writeText(res.text);
